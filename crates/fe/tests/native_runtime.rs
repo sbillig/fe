@@ -916,7 +916,7 @@ math = true
 #[test]
 fn aggregate_fixtures_run_at_every_level() {
     for (name, expected_count) in [
-        ("aggregate_equality.fe", 14),
+        ("aggregate_equality.fe", 13),
         ("aggregate_object_copies.fe", 3),
         ("const_aggregate_values.fe", 5),
         ("hash_map.fe", 16),
@@ -2841,7 +2841,7 @@ pub fn main() -> i32 {
     for i in 0..words * 4 {
         values.push(i as u256)
     }
-    core::assert(values.ptr() as usize % 16 == 0)
+    core::assert(unsafe { values.ptr() as usize } % 16 == 0)
     for i in 0..words {
         core::assert(bytes.read_word(i * 32) == i as u256)
     }
@@ -4025,7 +4025,7 @@ fn environ() -> i32 { 3 }
 pub fn main() -> i32 uses (args: Args) {
     let sum = __fe_native_argc() + __fe_native_argv() + __fe_argc() + __fe_argv() + environ()
     let count: i32 = args.count().downcast_unchecked()
-    let has_environ = unsafe { __fe_native_environ() } as usize != 0
+    let has_environ = unsafe { __fe_native_environ() as usize } != 0
     if sum == 36 && count == 1 && args.get(0).len() > 0 && has_environ { 0 } else { 1 }
 }
 "#,

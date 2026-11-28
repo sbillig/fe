@@ -12,7 +12,7 @@ pub fn main() -> i32 {
     }
     let ptr = bytes.ptr()
     core::assert(!bytes.try_reserve(1))
-    core::assert(bytes.ptr() == ptr && bytes.len() == 32768 && bytes.capacity() == 32768)
+    core::assert(unsafe { core::ptr::addr_eq(bytes.ptr(), ptr) } && bytes.len() == 32768 && bytes.capacity() == 32768)
     for i in 0..32768 {
         core::assert(bytes[i] == byte(i))
     }

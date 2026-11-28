@@ -1,5 +1,7 @@
 // A value a function reads through a pointer parameter and returns is not a
 // part of that parameter, however many pointers it reads through.
+use core::ptr::addr_eq
+
 struct Pair {
     a: u256,
     b: u256,
@@ -51,10 +53,10 @@ fn test_loaded_pointer_returns() {
     unsafe { *slot = mid }
     let byte = core::ptr::alloc<u8>()
     unsafe {
-        assert(load(mid) == cell)
-        assert(load_twice(slot, byte) == cell)
+        assert(addr_eq(load(mid), cell))
+        assert(addr_eq(load_twice(slot, byte), cell))
         assert(*load_twice(slot, byte) == 7)
-        assert(load_twice_tail(slot) == cell)
+        assert(addr_eq(load_twice_tail(slot), cell))
     }
 
     let pair = core::ptr::alloc<Pair>()
@@ -68,10 +70,10 @@ fn test_loaded_pointer_returns() {
     let holder_slot = core::ptr::alloc<*Holder>()
     unsafe { *holder_slot = holder }
     unsafe {
-        assert(load_pair_pointer(pair_slot_slot) == pair)
+        assert(addr_eq(load_pair_pointer(pair_slot_slot), pair))
         assert(load_pair_pointer(pair_slot_slot).b == 2)
         assert(load_pair(pair_slot).a == 1)
         assert(load_pair_field(pair_slot) == 2)
-        assert(load_holder_pair(holder_slot) == pair)
+        assert(addr_eq(load_holder_pair(holder_slot), pair))
     }
 }

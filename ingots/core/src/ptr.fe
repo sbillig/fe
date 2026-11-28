@@ -58,7 +58,9 @@ extern {
     /// entire accessed value or byte range in the original allocation.
     pub fn offset_bytes<T>(_ ptr: *T, _ offset: usize) -> *T
 
-    fn addr_eq<T>(_ lhs: *T, _ rhs: *T) -> bool
+    /// Whether `lhs` and `rhs` hold the same address. An allocation's
+    /// address is unspecified, so the result is the caller's to justify.
+    pub unsafe fn addr_eq<T>(_ lhs: *T, _ rhs: *T) -> bool
 
     /// All `len` bytes at `ptr` must lie in a live allocation.
     unsafe fn zero_mem(_ ptr: *u8, _ len: usize)
@@ -153,12 +155,6 @@ pub type CalldataPtr<T> = *T
 impl<T> Copy for StorPtr<T> {}
 impl<T> Copy for TStorPtr<T> {}
 impl<T> Copy for CalldataPtr<T> {}
-
-impl<T> Eq for *T {
-    fn eq(self, _ other: *T) -> bool {
-        addr_eq(self, other)
-    }
-}
 
 impl<T> MemArray<T> {
     /// Allocates space for `len` values without initializing their contents.
@@ -1328,7 +1324,7 @@ pub fn null<T>() -> *T {
 
 /// Whether `ptr` is the null pointer.
 pub fn is_null<T>(_ ptr: *T) -> bool {
-    ptr as usize == 0
+    unsafe { ptr as usize == 0 }
 }
 
 /// Computes an element offset with the same access preconditions as `offset_bytes`.

@@ -36,7 +36,7 @@ pub contract C {
     recv CMsg {
         HandleSlot -> u256 uses (state) {
             // The pointer written by `init` persists across transactions.
-            state.flag as u256
+            unsafe { state.flag as u256 }
         }
 
         Bump -> u256 uses (mut state, raw: mut RawStorage) {

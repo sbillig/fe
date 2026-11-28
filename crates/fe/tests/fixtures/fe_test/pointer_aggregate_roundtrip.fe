@@ -20,8 +20,8 @@ fn test_pointer_aggregate_roundtrip() {
     unsafe { *pair_ptr = pair }
 
     let loaded = unsafe { *pair_ptr }
-    assert(loaded.left == pair.left)
-    assert(loaded.right == pair.right)
+    unsafe { assert(core::ptr::addr_eq(loaded.left, pair.left)) }
+    unsafe { assert(core::ptr::addr_eq(loaded.right, pair.right)) }
     unsafe { assert(*loaded.left == 13) }
     unsafe { assert(*loaded.right == 21) }
 }

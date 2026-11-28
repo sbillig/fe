@@ -23,7 +23,7 @@ uses (p: *Word)
 fn stor_pointer_addr() -> u256
 uses (p: StorPtr<Empty>)
 {
-    p as u256
+    unsafe { p as u256 }
 }
 
 fn host_input_len<H>(_ host: mut H) -> u256

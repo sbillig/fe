@@ -19,7 +19,7 @@ fn canonical_unsigned_words_preserve_all_bits() {
     let input = word_tail<u256, 4>([0, 1, 1 << 255, u256::max()])
     let copy = canonical_dyn_array(input)
     assert!(copy.len() == 4)
-    assert!(copy.encoded_span().ptr() != input.encoded_span().ptr())
+    assert!(unsafe { !ptr::addr_eq(copy.encoded_span().ptr(), input.encoded_span().ptr()) })
     for i in 0 .. 4 {
         assert!(copy.get(i) == input.get(i))
     }

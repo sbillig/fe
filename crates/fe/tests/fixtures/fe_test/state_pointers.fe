@@ -62,7 +62,7 @@ pub contract C uses (storage: mut RawStorage) {
         }
 
         Saved {} -> u256 uses (saved) {
-            saved as u256
+            unsafe { saved as u256 }
         }
     }
 }
