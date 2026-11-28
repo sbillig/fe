@@ -1266,3 +1266,62 @@ pub contract Contract {
         assert_eq!(out, expected, "{opt:?} narrow read");
     }
 }
+
+#[test]
+fn evm_verifier_rejects_a_constant_address_through_a_local() {
+    use sonatina_verifier::{DiagnosticCode, VerificationLevel, VerifierConfig, verify_module};
+
+    // The address is a local, not a literal or `const`, so it type checks; the
+    // module's empty fixed memory region rejects it.
+    const SOURCE: &str = r#"
+msg Q {
+    #[selector = 1]
+    Get -> u256,
+}
+
+pub contract C {
+    recv Q {
+        Get -> u256 {
+            let addr: usize = 0x100
+            unsafe { *(addr as *u256) }
+        }
+    }
+}
+"#;
+
+    let mut db = DriverDataBase::default();
+    let file = db.workspace().touch(
+        &mut db,
+        Url::parse("file:///evm_constant_address_local.fe").unwrap(),
+        Some(SOURCE.into()),
+    );
+    let top_mod = db.top_mod(file);
+    let diagnostics = db.run_on_top_mod(top_mod);
+    assert!(diagnostics.is_empty(), "{}", diagnostics.format_diags(&db));
+    let package = build_runtime_package(&db, top_mod).expect("runtime package");
+
+    let isa = create_evm_isa();
+    let mut lowerer = ModuleLowerer::new(
+        &db,
+        ModuleBuilder::new(fe_module_ctx(&isa)),
+        isa.inst_set(),
+        &package,
+        &[],
+        &[],
+        NativePanics::Trap,
+    )
+    .unwrap();
+    lowerer.declare_functions().unwrap();
+    lowerer.lower_bodies().unwrap();
+    lowerer.declare_objects().unwrap();
+    let (module, _) = lowerer.finish();
+
+    let report = verify_module(&module, &VerifierConfig::for_level(VerificationLevel::Full));
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::EvmFixedMemoryOutOfBounds),
+        "expected a fixed memory error:\n{report:?}"
+    );
+}
