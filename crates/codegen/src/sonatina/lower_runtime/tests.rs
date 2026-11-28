@@ -52,7 +52,10 @@ use url::Url;
 use super::{FunctionLowerer, ModuleLowerer, NativePanics};
 use crate::{
     OptLevel,
-    sonatina::{create_evm_isa, emit_runtime_module_sonatina_bytecode_with_options},
+    sonatina::{
+        FE_EVM_FIXED_MEMORY_LIMIT, create_evm_isa,
+        emit_runtime_module_sonatina_bytecode_with_options,
+    },
 };
 
 #[cfg(all(
@@ -1197,7 +1200,8 @@ pub contract Contract {
 
     let report = verify_module(
         &module,
-        &VerifierConfig::for_level(VerificationLevel::Full).with_evm_fixed_memory_limit(0x40),
+        &VerifierConfig::for_level(VerificationLevel::Full)
+            .with_evm_fixed_memory_limit(FE_EVM_FIXED_MEMORY_LIMIT),
     );
     assert!(report.is_ok(), "Sonatina verification failed:\n{report:?}");
 

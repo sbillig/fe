@@ -178,11 +178,12 @@ fn debug_ensure_module_sonatina_ir_valid(module: &Module) -> Result<(), LowerErr
     }
 }
 
-/// Fe's declared EVM fixed scratch memory region is `[0x00, 0x40)` (covering
-/// the `[0x00, 0x20)` `init_abi -> init_root` immutable-pointer handoff and
-/// `[0x00, 0x24)` panic revert payloads, strictly below Sonatina's
-/// backend-owned `0x40..0x60` and `0x80..0xa0` slots).
-const FE_EVM_FIXED_MEMORY_LIMIT: u32 = 0x40;
+/// Fe's declared EVM fixed scratch memory region is empty: every memory access
+/// Fe emits goes through an allocation, so the verifier rejects each access
+/// at a constant address with nonzero length. Panics revert through
+/// `evm_revert_word`, and `init_abi` returns the immutables pointer to
+/// `init_root`.
+const FE_EVM_FIXED_MEMORY_LIMIT: u32 = 0;
 
 fn ensure_module_sonatina_ir_valid(module: &Module) -> Result<(), LowerError> {
     let mut cfg = VerifierConfig::for_level(VerificationLevel::Full);
