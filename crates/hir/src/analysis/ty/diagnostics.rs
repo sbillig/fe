@@ -1416,6 +1416,11 @@ pub enum BodyDiag<'db> {
         primary: DynLazySpan<'db>,
         callee: CallableDef<'db>,
     },
+    /// A nonempty memory access at a constant address on the EVM, where
+    /// every byte of memory belongs to an allocation.
+    ConstantAddressAccess {
+        primary: DynLazySpan<'db>,
+    },
     /// Initializing (`write` false) or writing an `unsafe` field outside an
     /// unsafe context.
     UnsafeFieldRequiresUnsafe {
@@ -1704,6 +1709,7 @@ impl<'db> BodyDiag<'db> {
             Self::ConstFnEffectfulCall { .. } => 63,
             Self::UnsafeDerefRequiresUnsafe { .. } => 96,
             Self::UnsafeCallRequiresUnsafe { .. } => 97,
+            Self::ConstantAddressAccess { .. } => 164,
         }
     }
 }
