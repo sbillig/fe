@@ -1322,9 +1322,11 @@ pub fn null<T>() -> *T {
     0 as usize as *T
 }
 
-/// Whether `ptr` is the null pointer.
-pub fn is_null<T>(_ ptr: *T) -> bool {
-    unsafe { ptr as usize == 0 }
+/// Whether `ptr` is the null pointer. A pointer computed from an
+/// allocation's address can be null depending on where the allocation lies,
+/// so the result is the caller's to justify.
+pub unsafe fn is_null<T>(_ ptr: *T) -> bool {
+    ptr as usize == 0
 }
 
 /// Computes an element offset with the same access preconditions as `offset_bytes`.
@@ -1375,7 +1377,7 @@ pub fn try_alloc_bytes(_ len: usize) -> Option<*u8> {
         return Option::None
     }
     let ptr = try_alloc_raw(len)
-    if is_null(ptr) { Option::None } else { Option::Some(ptr) }
+    if unsafe { is_null(ptr) } { Option::None } else { Option::Some(ptr) }
 }
 
 /// Releases an allocation made by `alloc_bytes` or `try_alloc_bytes`, or a

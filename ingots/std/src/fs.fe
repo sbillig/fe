@@ -291,7 +291,7 @@ impl Fs for Host {
     fn read_dir<P: Display>(self, _ path: P) -> Result<Error, MemVec<DirEntry>> {
         let path = c_string(path)?
         let dir = unsafe { opendir(path.ptr()) }
-        if ptr::is_null(dir) {
+        if unsafe { ptr::is_null(dir) } {
             return Result::Err(last_error())
         }
         var entries = MemVec::new()
@@ -301,7 +301,7 @@ impl Fs for Host {
             // alone sets `errno`.
             unsafe { *sys::errno_location() = 0 }
             let entry = unsafe { readdir(dir) }
-            if ptr::is_null(entry) {
+            if unsafe { ptr::is_null(entry) } {
                 let code = sys::errno()
                 if code != 0 {
                     failure = Option::Some(Error::from_code(code))
@@ -329,7 +329,7 @@ impl Fs for Host {
         let path = c_string(path)?
         // At least `PATH_MAX`: 4096 on Linux, 1024 on macOS.
         var resolved = MemBuffer::new(4096)
-        if ptr::is_null(unsafe { realpath(path.ptr(), resolved.ptr()) }) {
+        if unsafe { ptr::is_null(realpath(path.ptr(), resolved.ptr())) } {
             return Result::Err(last_error())
         }
         resolved.truncate(c_string_len(resolved.ptr()))

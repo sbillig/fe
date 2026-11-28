@@ -4539,10 +4539,11 @@ def try_alloc_bytes (len : UInt256) : FeM Option_u8 := do
   else
     -- let ptr = try_alloc_raw(len)
     let ptr ← alloc len
-    -- if is_null(ptr) { Option::None } else { Option::Some(ptr) }
+    -- is_null(ptr)
     let v10 ← is_null_u8 ptr
     let join : Option_u8 → FeM Option_u8 := fun v1 => do
       return v1
+    -- if unsafe { is_null(ptr) } { Option::None } else { Option::Some(ptr) }
     if v10 then
       join Option_u8.None
     else

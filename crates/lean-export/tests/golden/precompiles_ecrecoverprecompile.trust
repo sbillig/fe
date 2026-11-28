@@ -21,7 +21,8 @@ core dealloc_u8 unsafe-fn the whole body
 core dealloc_u8 extern core::ptr::dealloc_raw
 core downcast_saturate_u64_usize extern core::num::__bitcast<u256, i256>
 core index_out_of_bounds extern core::panic_code
-core is_null_u8 unsafe-block 1 of 1
+core is_null_u8 unsafe-fn the whole body
+core try_alloc_bytes unsafe-block 1 of 1
 core try_alloc_bytes extern core::ptr::try_alloc_raw
 core u64_from_word extern core::num::__bitcast<u256, u64>
 core usize_MASK extern core::num::__bitnot_usize

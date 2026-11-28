@@ -97,7 +97,7 @@ impl Net for Host {
         let first = unsafe { *ptr::cast<u8, *u8>(head.ptr()) }
         var found = MemVec::new()
         var result = first
-        while !ptr::is_null(result) {
+        while unsafe { !ptr::is_null(result) } {
             let raw = unsafe { *ptr::cast<u8, *u8>(ptr::offset_bytes(result, sys::ADDRINFO_ADDR)) }
             let len = unsafe { *ptr::cast<u8, u32>(ptr::offset_bytes(result, sys::ADDRINFO_ADDRLEN)) }
             // An address of another family is skipped.

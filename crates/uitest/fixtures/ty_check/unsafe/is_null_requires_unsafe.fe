@@ -1,0 +1,11 @@
+use core::ptr::{is_null, offset_bytes}
+
+// Rejected: offsetting a pointer to null reads whether it lies at `addr`.
+pub fn lies_at(_ p: *u8, _ addr: usize) -> bool {
+    is_null(offset_bytes(p, usize::max() - addr + 1))
+}
+
+// Accepted: unsafe code vouches for its use of the address.
+pub fn vouched(_ p: *u8) -> bool {
+    unsafe { is_null(p) }
+}

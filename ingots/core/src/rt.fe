@@ -55,7 +55,7 @@ const TEXT_BYTES: usize = 64
 /// `Panic(0x41)` when the host is out of memory.
 fn alloc(_ size: usize) -> *u8 {
     let ptr = try_alloc(size)
-    if is_null(ptr) {
+    if unsafe { is_null(ptr) } {
         panic_code(PANIC_OUT_OF_MEMORY)
     }
     ptr
@@ -193,7 +193,7 @@ fn host_revert(_ data: *u8, _ len: usize) -> ! {
 /// `Panic(code)` data: the selector, then `code` as a big-endian word.
 fn panic_data(_ code: u256) -> *u8 {
     let data = unsafe { malloc(36) }
-    if is_null(data) {
+    if unsafe { is_null(data) } {
         unsafe { abort() }
     }
     unsafe {
@@ -234,7 +234,7 @@ impl Report {
         let _ = unsafe { fflush(null()) }
         // A word stored at the end of the text overruns it by 32 bytes.
         let buffer = unsafe { malloc(TEXT_BYTES.wrapping_add(32)) }
-        if is_null(buffer) {
+        if unsafe { is_null(buffer) } {
             unsafe { abort() }
         }
         Self { buffer, len: 0 }

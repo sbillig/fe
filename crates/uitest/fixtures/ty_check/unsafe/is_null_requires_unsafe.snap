@@ -1,0 +1,15 @@
+---
+source: crates/uitest/tests/ty_check.rs
+expression: diags
+input_file: fixtures/ty_check/unsafe/is_null_requires_unsafe.fe
+---
+error[8-0097]: call to unsafe function `is_null` requires an `unsafe` block or function
+     ┌─ is_null_requires_unsafe.fe:5:5
+     │
+   5 │     is_null(offset_bytes(p, usize::max() - addr + 1))
+     │     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+     │
+     ┌─ src/ptr.fe:1328:15
+     │
+1328 │ pub unsafe fn is_null<T>(_ ptr: *T) -> bool {
+     │               ------- callee defined here
