@@ -203,7 +203,7 @@ pub(super) fn compile_runtime_package_sonatina_with_external_code(
     external_code: &[((String, mir::RuntimeSectionName), Vec<u8>)],
 ) -> Result<Module, LowerError> {
     let isa = super::create_evm_isa();
-    let builder = ModuleBuilder::new(ModuleCtx::new(&isa));
+    let builder = ModuleBuilder::new(super::fe_module_ctx(&isa));
     let mut lowerer = ModuleLowerer::new(
         db,
         builder,
@@ -314,7 +314,7 @@ where
     I: Isa,
     I::InstSet: LoweringInstSet,
 {
-    let builder = ModuleBuilder::new(ModuleCtx::new(isa));
+    let builder = ModuleBuilder::new(super::fe_module_ctx(isa));
     let mut lowerer = ModuleLowerer::new(
         db,
         builder,

@@ -57,8 +57,8 @@ use sonatina_ir::Linkage;
 use sonatina_ir::{
     BlockId, Module,
     ir_writer::{FuncWriter, ModuleWriter},
-    isa::evm::Evm,
-    module::FuncRef,
+    isa::{Isa, evm::Evm},
+    module::{FuncRef, ModuleCtx},
     object::EmbedSymbol,
 };
 #[cfg(feature = "cranelift")]
@@ -72,7 +72,7 @@ use sonatina_ir::{
         data::Mstore,
     },
     ir_writer::IrWrite,
-    isa::{Isa, native::Native},
+    isa::native::Native,
 };
 use sonatina_triple::{Architecture, EvmVersion, OperatingSystem, TargetTriple, Vendor};
 use sonatina_verifier::{
@@ -178,18 +178,20 @@ fn debug_ensure_module_sonatina_ir_valid(module: &Module) -> Result<(), LowerErr
     }
 }
 
-/// Fe's declared EVM fixed scratch memory region is `[0x00, 0x40)` (covering
-/// the `[0x00, 0x20)` `init_abi -> init_root` immutable-pointer handoff and
-/// `[0x00, 0x24)` panic revert payloads, strictly below Sonatina's
-/// backend-owned `0x40..0x60` and `0x80..0xa0` slots).
-const FE_EVM_FIXED_MEMORY_LIMIT: u32 = 0x40;
+/// The module context Fe lowers into. On EVM it declares an empty fixed memory
+/// region: Fe accesses memory only through allocations, so the backend keeps
+/// no low memory free for literal or computed addresses (Sonatina
+/// `docs/memory.md`, E2).
+pub(crate) fn fe_module_ctx(isa: &impl Isa) -> ModuleCtx {
+    let mut ctx = ModuleCtx::new(isa);
+    if matches!(ctx.triple.architecture, Architecture::Evm) {
+        ctx.evm_fixed_memory_limit = Some(0);
+    }
+    ctx
+}
 
 fn ensure_module_sonatina_ir_valid(module: &Module) -> Result<(), LowerError> {
-    let mut cfg = VerifierConfig::for_level(VerificationLevel::Full);
-    if matches!(module.ctx.triple.architecture, Architecture::Evm) {
-        cfg = cfg.with_evm_fixed_memory_limit(FE_EVM_FIXED_MEMORY_LIMIT);
-    }
-    let report = verify_module(module, &cfg);
+    let report = verify_module(module, &VerifierConfig::for_level(VerificationLevel::Full));
     if report.has_errors() {
         return Err(LowerError::Internal(format_verification_report(
             module, &report,
