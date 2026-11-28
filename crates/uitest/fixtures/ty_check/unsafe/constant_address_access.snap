@@ -48,3 +48,11 @@ error[8-0164]: memory access at a constant address
    │     ^^^^^^^^^^^^^^^^^^^^^^^^^ this accesses memory at a constant address
    │
    = on the EVM, all memory belongs to allocations; Fe reserves no memory at a fixed address
+
+error[8-0164]: memory access at a constant address
+   ┌─ constant_address_access.fe:47:14
+   │
+47 │     unsafe { *(0x40 as usize as *T) }
+   │              ^^^^^^^^^^^^^^^^^^^^^^ this accesses memory at a constant address
+   │
+   = on the EVM, all memory belongs to allocations; Fe reserves no memory at a fixed address

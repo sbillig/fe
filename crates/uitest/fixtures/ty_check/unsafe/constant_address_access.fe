@@ -41,3 +41,8 @@ pub fn computed(base: usize) -> u256 {
 pub fn storage_slot() -> u256 uses (storage: RawStorage) {
     unsafe { *(0 as u256 as StorPtr<u256>) }
 }
+
+// Rejected: a generic pointee may have a size.
+pub fn generic<T>() -> T {
+    unsafe { *(0x40 as usize as *T) }
+}
