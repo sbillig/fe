@@ -854,6 +854,16 @@ impl SonatinaSidecar {
                         name.0
                     ))
                 })?;
+                // The record says which free pointer the entry stores, not that
+                // it stores it only while the slot holds zero. Fe declares its
+                // fixed memory region, so no section of Fe's shares the slot.
+                if lowering.entry_free_ptr_checked {
+                    return Err(LowerError::Internal(format!(
+                        "section `{}` of `{object}` stores its entry free pointer only while \
+                         the slot holds zero, which the sidecar cannot record",
+                        name.0
+                    )));
+                }
                 Ok(SidecarSection {
                     name: name.0.to_string(),
                     bytecode: hex::encode(&section.bytes),
