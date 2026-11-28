@@ -183,11 +183,12 @@ fn debug_ensure_module_sonatina_ir_valid(module: &Module) -> Result<(), LowerErr
 /// no low memory free for literal or computed addresses (Sonatina
 /// `docs/memory.md`, E2).
 pub(crate) fn fe_module_ctx(isa: &impl Isa) -> ModuleCtx {
-    let mut ctx = ModuleCtx::new(isa);
+    let ctx = ModuleCtx::new(isa);
     if matches!(ctx.triple.architecture, Architecture::Evm) {
-        ctx.evm_fixed_memory_limit = Some(0);
+        ctx.with_evm_fixed_memory_limit(0)
+    } else {
+        ctx
     }
-    ctx
 }
 
 fn ensure_module_sonatina_ir_valid(module: &Module) -> Result<(), LowerError> {
