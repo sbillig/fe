@@ -1,0 +1,43 @@
+use std::evm::{RawStorage, StorPtr}
+
+struct Point {
+    x: u256,
+    y: u256,
+}
+
+const SCRATCH: usize = 0x40
+
+pub fn read_literal() -> u256 {
+    unsafe { *(0x40 as usize as *u256) }
+}
+
+pub fn write_const() {
+    unsafe { *(SCRATCH as *u256) = 1 }
+}
+
+pub fn field_through_constant() -> u256 {
+    unsafe { (0 as usize as *Point).y }
+}
+
+pub fn borrow_constant() {
+    let _r = unsafe { ref *(SCRATCH as *u8) }
+}
+
+pub fn outside_unsafe() -> u256 {
+    *(0x80 as usize as *u256)
+}
+
+// An access of no bytes touches no memory.
+pub fn empty_access() {
+    unsafe { *(0x40 as usize as *()) }
+}
+
+// A computed address is the caller's to justify.
+pub fn computed(base: usize) -> u256 {
+    unsafe { *((base + 0x20) as *u256) }
+}
+
+// A state pointer names a slot, not memory.
+pub fn storage_slot() -> u256 uses (storage: RawStorage) {
+    unsafe { *(0 as u256 as StorPtr<u256>) }
+}

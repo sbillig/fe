@@ -115,6 +115,24 @@ fn native_variadic() {
     assert!(evm.contains("only supported on the native target"), "{evm}");
 }
 
+// All EVM memory belongs to allocations, so a memory access at a constant
+// address is an error there. Other targets leave it to the unsafe code.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn constant_address_access_is_evm_only() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/fixtures/ty_check/unsafe/constant_address_access.fe"
+    );
+    let content = include_str!("../fixtures/ty_check/unsafe/constant_address_access.fe");
+    let mut db = DriverDataBase::default();
+    db.compilation_settings()
+        .set_target(&mut db)
+        .to(Target::Native);
+    let native = diagnostics(&mut db, path, content);
+    assert!(!native.contains("constant address"), "{native}");
+}
+
 // `std` declares C functions without checks, as it does compiler intrinsics,
 // but not variadic ones: each fixed parameter takes one C integer register.
 #[cfg(not(target_arch = "wasm32"))]

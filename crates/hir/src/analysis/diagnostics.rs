@@ -6021,6 +6021,21 @@ impl DiagnosticVoucher for BodyDiag<'_> {
                 error_code,
             ),
 
+            BodyDiag::ConstantAddressAccess { primary } => CompleteDiagnostic::new(
+                severity,
+                "memory access at a constant address".to_string(),
+                vec![SubDiagnostic::new(
+                    LabelStyle::Primary,
+                    "this accesses memory at a constant address".to_string(),
+                    primary.resolve(db),
+                )],
+                vec![
+                    "on the EVM, all memory belongs to allocations; Fe reserves no memory at a fixed address"
+                        .to_string(),
+                ],
+                error_code,
+            ),
+
             BodyDiag::UncoveredStateAccess {
                 primary,
                 is_mut,

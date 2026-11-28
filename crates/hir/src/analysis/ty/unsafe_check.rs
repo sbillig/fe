@@ -1,6 +1,6 @@
 use crate::analysis::HirAnalysisDb;
 use crate::analysis::place::resolve_place_field;
-use crate::analysis::semantic::effect_param_site;
+use crate::analysis::semantic::{effect_param_site, runtime_size_bytes};
 use crate::analysis::ty::adt_def::AdtRef;
 use crate::analysis::ty::closure::{closure_effect_requirements, closure_regions};
 use crate::analysis::ty::corelib::effect_key_state_access;
@@ -15,21 +15,24 @@ use crate::analysis::ty::ty_def::{BorrowKind, ClosureDef};
 use crate::core::semantic::EffectEnvView;
 use crate::hir_def::{
     BinOp, BindingMarker, BlockKind, Body, CallableDef, Cond, CondId, EnumVariant, Expr, ExprId,
-    Field, FieldIndex, FieldParent, FuncParamMode, IdentId, Partial, Pat, PatId, Stmt, StmtId,
-    UnOp,
+    Field, FieldIndex, FieldParent, FuncParamMode, IdentId, LitKind, Partial, Pat, PatId, Stmt,
+    StmtId, UnOp,
 };
-use common::ingot::IngotKind;
+use common::{compilation::Target, ingot::IngotKind};
 use rustc_hash::FxHashSet;
 use std::iter;
 
 /// Reports the unsafe operations of a body that are outside an unsafe
 /// context: an `unsafe { .. }` block, or the body of an `unsafe fn`. These are
 /// dereferencing a raw pointer, explicitly or by selecting a field through
-/// it, calling an `unsafe fn`, and initializing or writing an `unsafe` field.
+/// it, calling an `unsafe fn`, and initializing or writing an `unsafe`
+/// field.
 ///
 /// Also reports, inside unsafe contexts too, an access through a storage or
 /// transient-storage pointer that the body's own effects do not cover: state
-/// interference never disappears from a signature.
+/// interference never disappears from a signature. On the EVM, it reports a
+/// memory access at a constant address too: every byte of EVM memory belongs
+/// to an allocation, whose address is unspecified.
 ///
 /// Nested items and anonymous const bodies are checked as their own owners,
 /// and never inherit an enclosing unsafe context.
@@ -355,10 +358,46 @@ impl<'db> UnsafeChecker<'db, '_> {
             == FuncParamMode::Mut)
             .then_some(receiver)
     }
-    fn report_deref(&mut self, expr: ExprId) {
+    /// Reports the dereference `expr` of the pointer `ptr`. On the EVM, a
+    /// nonempty access to memory at a constant address is an error in an
+    /// unsafe context too.
+    fn report_deref(&mut self, expr: ExprId, ptr: ExprId) {
         self.push_unsafe(BodyDiag::UnsafeDerefRequiresUnsafe {
             primary: expr.span(self.body).into(),
         });
+        let ptr_ty = self.typed_body.expr_ty(self.db, ptr);
+        if self.db.compilation_settings().target(self.db) == Target::Evm
+            && matches!(
+                ptr_ty
+                    .as_capability(self.db)
+                    .map_or(ptr_ty, |(_, inner)| inner)
+                    .as_ptr(self.db),
+                Some((_, AddressSpace::Memory))
+            )
+            && self.is_constant_address(ptr)
+            && !matches!(
+                runtime_size_bytes(self.db, self.typed_body.expr_ty(self.db, expr)),
+                Ok(Some(0))
+            )
+        {
+            self.diags.push(
+                BodyDiag::ConstantAddressAccess {
+                    primary: expr.span(self.body).into(),
+                }
+                .into(),
+            );
+        }
+    }
+
+    /// Whether `expr` is an address the source fixes: an integer literal, a
+    /// `const`, or a cast of one.
+    fn is_constant_address(&self, expr: ExprId) -> bool {
+        match expr.data(self.db, self.body) {
+            Partial::Present(Expr::Cast(inner, _)) => self.is_constant_address(*inner),
+            Partial::Present(Expr::Lit(LitKind::Int(_))) => true,
+            Partial::Present(Expr::Path(_)) => self.typed_body.expr_const_ref(expr).is_some(),
+            _ => false,
+        }
     }
 
     /// Reports a call, method call or operator whose callee is an
@@ -462,7 +501,7 @@ impl<'db> UnsafeChecker<'db, '_> {
                         .as_ptr(self.db)
                         .is_some()
                     {
-                        self.report_deref(expr);
+                        self.report_deref(expr, *inner);
                     }
                     if self.is_state_pointer(ty) {
                         self.check_state_access(expr, false);
@@ -478,7 +517,7 @@ impl<'db> UnsafeChecker<'db, '_> {
                     && resolve_place_field(self.db, inner_ty, field)
                         .is_some_and(|resolved| resolved.implicit_deref_ty.is_some())
                 {
-                    self.report_deref(expr);
+                    self.report_deref(expr, *inner);
                     if self.is_state_pointer(inner_ty) {
                         self.check_state_access(expr, false);
                     }

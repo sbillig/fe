@@ -1,0 +1,50 @@
+---
+source: crates/uitest/tests/ty_check.rs
+expression: diags
+input_file: fixtures/ty_check/unsafe/constant_address_access.fe
+---
+error[8-0096]: dereference of raw pointer requires an `unsafe` block or function
+   ┌─ constant_address_access.fe:27:5
+   │
+27 │     *(0x80 as usize as *u256)
+   │     ^^^^^^^^^^^^^^^^^^^^^^^^^ dereference of raw pointer
+
+error[8-0164]: memory access at a constant address
+   ┌─ constant_address_access.fe:11:14
+   │
+11 │     unsafe { *(0x40 as usize as *u256) }
+   │              ^^^^^^^^^^^^^^^^^^^^^^^^^ this accesses memory at a constant address
+   │
+   = on the EVM, all memory belongs to allocations; Fe reserves no memory at a fixed address
+
+error[8-0164]: memory access at a constant address
+   ┌─ constant_address_access.fe:15:14
+   │
+15 │     unsafe { *(SCRATCH as *u256) = 1 }
+   │              ^^^^^^^^^^^^^^^^^^^ this accesses memory at a constant address
+   │
+   = on the EVM, all memory belongs to allocations; Fe reserves no memory at a fixed address
+
+error[8-0164]: memory access at a constant address
+   ┌─ constant_address_access.fe:19:14
+   │
+19 │     unsafe { (0 as usize as *Point).y }
+   │              ^^^^^^^^^^^^^^^^^^^^^^^^ this accesses memory at a constant address
+   │
+   = on the EVM, all memory belongs to allocations; Fe reserves no memory at a fixed address
+
+error[8-0164]: memory access at a constant address
+   ┌─ constant_address_access.fe:23:27
+   │
+23 │     let _r = unsafe { ref *(SCRATCH as *u8) }
+   │                           ^^^^^^^^^^^^^^^^^ this accesses memory at a constant address
+   │
+   = on the EVM, all memory belongs to allocations; Fe reserves no memory at a fixed address
+
+error[8-0164]: memory access at a constant address
+   ┌─ constant_address_access.fe:27:5
+   │
+27 │     *(0x80 as usize as *u256)
+   │     ^^^^^^^^^^^^^^^^^^^^^^^^^ this accesses memory at a constant address
+   │
+   = on the EVM, all memory belongs to allocations; Fe reserves no memory at a fixed address
