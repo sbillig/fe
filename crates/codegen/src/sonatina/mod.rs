@@ -200,14 +200,17 @@ fn ensure_module_sonatina_ir_valid(module: &Module) -> Result<(), LowerError> {
     Ok(())
 }
 
-/// The error for a memory access at a constant address in `report`: the
-/// program's, not the compiler's, since Fe declares no fixed memory region on
-/// the EVM. The frontend reports the addresses it can see (`8-0164`); this
-/// names the function of one it cannot, such as an address held in a local.
+/// The error for a report whose every error is a memory access at a constant
+/// address: the program's, not the compiler's, since Fe declares no fixed
+/// memory region on the EVM. The frontend reports the addresses it can see
+/// (`8-0164`); this names the function of one it cannot, such as an address
+/// held in a local. Any other error is the compiler's, and stays internal.
 fn fixed_memory_error(report: &VerificationReport) -> Option<LowerError> {
-    let diagnostic = report
-        .errors()
-        .find(|diagnostic| diagnostic.code == DiagnosticCode::EvmFixedMemoryOutOfBounds)?;
+    let diagnostic = report.errors().next().filter(|_| {
+        report
+            .errors()
+            .all(|diagnostic| diagnostic.code == DiagnosticCode::EvmFixedMemoryOutOfBounds)
+    })?;
     let func = diagnostic
         .context
         .as_ref()
@@ -313,6 +316,20 @@ fn evm_compile(module: Module, opt_level: OptLevel, emit_observability: bool) ->
         .with_observability(emit_observability)
 }
 
+/// The error for a failed object compilation: the program's when every error
+/// is a verifier report of constant-address accesses only, else internal.
+fn object_compile_error(errors: &[ObjectCompileError]) -> LowerError {
+    errors
+        .iter()
+        .map(|error| match error {
+            ObjectCompileError::VerifierFailed { report } => fixed_memory_error(report),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()
+        .and_then(|mapped| mapped.into_iter().next())
+        .unwrap_or_else(|| LowerError::Internal(format_object_compile_errors(errors)))
+}
+
 fn format_object_compile_errors(errors: &[ObjectCompileError]) -> String {
     errors
         .iter()
@@ -378,15 +395,9 @@ fn compile_runtime_objects_with_postopt_trace(
     };
     // The module the backend compiles is the optimized one, unchanged.
     let post_opt = capture_ir.then(|| ModuleWriter::new(compile.optimize()).dump_string());
-    let artifacts = compile.compile().map_err(|errors| {
-        errors
-            .iter()
-            .find_map(|error| match error {
-                ObjectCompileError::VerifierFailed { report } => fixed_memory_error(report),
-                _ => None,
-            })
-            .unwrap_or_else(|| LowerError::Internal(format_object_compile_errors(&errors)))
-    })?;
+    let artifacts = compile
+        .compile()
+        .map_err(|errors| object_compile_error(&errors))?;
     Ok((artifacts, postopt_trace_facts, post_opt))
 }
 
@@ -2252,8 +2263,50 @@ mod tests {
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
     use salsa::Setter;
+    use sonatina_verifier::Diagnostic;
     use std::{fs, path::PathBuf};
     use url::Url;
+
+    #[test]
+    fn only_constant_address_reports_map_to_a_program_error() {
+        let fixed = || {
+            Diagnostic::error(
+                DiagnosticCode::EvmFixedMemoryOutOfBounds,
+                "EVM fixed-address memory access exceeds declared fixed scratch bounds",
+                Location::Module,
+            )
+        };
+        let other = Diagnostic::error(
+            DiagnosticCode::InstOperandTypeMismatch,
+            "operand type mismatch",
+            Location::Module,
+        );
+        let only_fixed = VerificationReport {
+            diagnostics: vec![fixed()],
+        };
+        let mixed = VerificationReport {
+            diagnostics: vec![fixed(), other],
+        };
+
+        assert!(matches!(
+            fixed_memory_error(&only_fixed),
+            Some(LowerError::Unsupported(_))
+        ));
+        assert!(fixed_memory_error(&mixed).is_none());
+        assert!(fixed_memory_error(&VerificationReport::default()).is_none());
+
+        let failed = |report: &VerificationReport| ObjectCompileError::VerifierFailed {
+            report: report.clone(),
+        };
+        assert!(matches!(
+            object_compile_error(&[failed(&only_fixed)]),
+            LowerError::Unsupported(_)
+        ));
+        assert!(matches!(
+            object_compile_error(&[failed(&only_fixed), failed(&mixed)]),
+            LowerError::Internal(_)
+        ));
+    }
 
     fn temp_fixture_url(name: &str) -> Url {
         let fixture_path = std::env::temp_dir().join(name);
