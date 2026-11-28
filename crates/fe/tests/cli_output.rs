@@ -624,7 +624,8 @@ pub contract C {
         "fe build accepted a constant-address load:\n{output}"
     );
     assert!(
-        output.contains("exceeds declared fixed scratch bounds"),
+        output.contains("accesses memory at a constant address (access range [0x100, 0x120)")
+            && !output.contains("internal error"),
         "unexpected output:\n{output}"
     );
     assert!(!out_dir.join("C.bin").exists(), "unexpected bytecode");

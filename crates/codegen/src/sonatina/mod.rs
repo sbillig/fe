@@ -45,9 +45,9 @@ use sonatina_codegen::{
     EvmCompile, OptLevel as SonatinaOptLevel,
     machinst::vcode::{SectionCodeUnitId, VCodeInst},
     object::{
-        OBSERVABILITY_SCHEMA_VERSION, ObjectArtifact, PcAttribution, PcMapEntry, PcMapUnit,
-        SectionArtifact, SectionObservability, SymbolDef, SymbolId, UnmappedReason,
-        UnmappedReasonCoverage,
+        OBSERVABILITY_SCHEMA_VERSION, ObjectArtifact, ObjectCompileError, PcAttribution,
+        PcMapEntry, PcMapUnit, SectionArtifact, SectionObservability, SymbolDef, SymbolId,
+        UnmappedReason, UnmappedReasonCoverage,
     },
 };
 #[cfg(feature = "cranelift")]
@@ -76,7 +76,7 @@ use sonatina_ir::{
 };
 use sonatina_triple::{Architecture, EvmVersion, OperatingSystem, TargetTriple, Vendor};
 use sonatina_verifier::{
-    Location, VerificationLevel, VerificationReport, VerifierConfig, verify_module,
+    DiagnosticCode, Location, VerificationLevel, VerificationReport, VerifierConfig, verify_module,
 };
 
 use crate::{
@@ -194,11 +194,34 @@ pub(crate) fn fe_module_ctx(isa: &impl Isa) -> ModuleCtx {
 fn ensure_module_sonatina_ir_valid(module: &Module) -> Result<(), LowerError> {
     let report = verify_module(module, &VerifierConfig::for_level(VerificationLevel::Full));
     if report.has_errors() {
-        return Err(LowerError::Internal(format_verification_report(
-            module, &report,
-        )));
+        return Err(fixed_memory_error(&report)
+            .unwrap_or_else(|| LowerError::Internal(format_verification_report(module, &report))));
     }
     Ok(())
+}
+
+/// The error for a memory access at a constant address in `report`: the
+/// program's, not the compiler's, since Fe declares no fixed memory region on
+/// the EVM. The frontend reports the addresses it can see (`8-0164`); this
+/// names the function of one it cannot, such as an address held in a local.
+fn fixed_memory_error(report: &VerificationReport) -> Option<LowerError> {
+    let diagnostic = report
+        .errors()
+        .find(|diagnostic| diagnostic.code == DiagnosticCode::EvmFixedMemoryOutOfBounds)?;
+    let func = diagnostic
+        .context
+        .as_ref()
+        .and_then(|context| context.function_name.as_deref())
+        .unwrap_or("a function");
+    let notes = diagnostic
+        .notes
+        .iter()
+        .map(|note| format!(" ({})", note.message))
+        .collect::<String>();
+    Some(LowerError::Unsupported(format!(
+        "`{func}` accesses memory at a constant address{notes}: on the EVM, all memory \
+         belongs to allocations, and Fe reserves none at a fixed address"
+    )))
 }
 
 fn format_verification_report(module: &Module, report: &VerificationReport) -> String {
@@ -290,7 +313,7 @@ fn evm_compile(module: Module, opt_level: OptLevel, emit_observability: bool) ->
         .with_observability(emit_observability)
 }
 
-fn format_object_compile_errors(errors: &[sonatina_codegen::object::ObjectCompileError]) -> String {
+fn format_object_compile_errors(errors: &[ObjectCompileError]) -> String {
     errors
         .iter()
         .map(|error| format!("{error:?}"))
@@ -355,9 +378,15 @@ fn compile_runtime_objects_with_postopt_trace(
     };
     // The module the backend compiles is the optimized one, unchanged.
     let post_opt = capture_ir.then(|| ModuleWriter::new(compile.optimize()).dump_string());
-    let artifacts = compile
-        .compile()
-        .map_err(|errors| LowerError::Internal(format_object_compile_errors(&errors)))?;
+    let artifacts = compile.compile().map_err(|errors| {
+        errors
+            .iter()
+            .find_map(|error| match error {
+                ObjectCompileError::VerifierFailed { report } => fixed_memory_error(report),
+                _ => None,
+            })
+            .unwrap_or_else(|| LowerError::Internal(format_object_compile_errors(&errors)))
+    })?;
     Ok((artifacts, postopt_trace_facts, post_opt))
 }
 
