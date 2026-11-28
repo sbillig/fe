@@ -582,6 +582,54 @@ fn test_cli_build_sonatina_ir_respects_contract_filter() {
     );
 }
 
+// Fe declares no fixed memory region on the EVM. The frontend reports an
+// access at an address it can see is constant (`8-0164`); one through a local
+// reaches the backend, which rejects it in every build, for loads as for
+// stores.
+#[test]
+fn test_cli_build_rejects_load_at_constant_address_through_local() {
+    let temp = tempdir().expect("tempdir");
+    let fixture = temp.path().join("constant_address_load.fe");
+    fs::write(
+        &fixture,
+        r#"
+msg Q {
+    #[selector = 1]
+    Get -> u256,
+}
+
+pub contract C {
+    recv Q {
+        Get -> u256 {
+            let a: usize = 0x100
+            unsafe { *(a as *u256) }
+        }
+    }
+}
+"#,
+    )
+    .expect("write fixture");
+    let out_dir = temp.path().join("out");
+    let (output, exit_code) = run_fe_main(&[
+        "build",
+        "--standalone",
+        "--emit",
+        "bytecode",
+        "--out-dir",
+        out_dir.to_str().expect("out dir utf8"),
+        fixture.to_str().expect("fixture path utf8"),
+    ]);
+    assert_ne!(
+        exit_code, 0,
+        "fe build accepted a constant-address load:\n{output}"
+    );
+    assert!(
+        output.contains("exceeds declared fixed scratch bounds"),
+        "unexpected output:\n{output}"
+    );
+    assert!(!out_dir.join("C.bin").exists(), "unexpected bytecode");
+}
+
 #[test]
 fn test_cli_build_nested_storage_map_effect_forwarding() {
     let temp = tempdir().expect("tempdir");
