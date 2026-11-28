@@ -1,0 +1,82 @@
+---
+source: crates/uitest/tests/ty_check.rs
+expression: diags
+input_file: fixtures/ty_check/unsafe/pointer_address_cast.fe
+---
+error[6-0003]: trait bound is not satisfied
+   ┌─ pointer_address_cast.fe:45:5
+   │
+45 │     (p,) == (q,) || [p, q] == [q, p]
+   │     ^^^^^^^^^^^^
+   │     │
+   │     `(*u8)` doesn't implement `Eq<(*u8)>`
+   │     trait bound `*u8: Eq<*u8>` is not satisfied
+
+error[6-0003]: trait bound is not satisfied
+   ┌─ pointer_address_cast.fe:45:21
+   │
+45 │     (p,) == (q,) || [p, q] == [q, p]
+   │                     ^^^^^^^^^^^^^^^^
+   │                     │
+   │                     `[*u8; 2]` doesn't implement `Eq<[*u8; 2]>`
+   │                     trait bound `*u8: Eq<*u8>` is not satisfied
+
+error[8-0016]: `core::ops::Eq` trait is not implemented
+   ┌─ pointer_address_cast.fe:36:5
+   │
+36 │     p == q
+   │     ^^^^^^
+   │     │
+   │     `==` can't be applied to `*u8`
+   │     Try implementing `core::ops::Eq` for `*u8`
+
+error[8-0097]: call to unsafe function `addr_eq` requires an `unsafe` block or function
+   ┌─ pointer_address_cast.fe:40:5
+   │
+40 │     addr_eq(p, q)
+   │     ^^^^^^^^^^^^^ call to unsafe function
+   │
+   ┌─ src/ptr.fe:63:19
+   │
+63 │     pub unsafe fn addr_eq<T>(_ lhs: *T, _ rhs: *T) -> bool
+   │                   ------- callee defined here
+
+error[8-0165]: cast of raw pointer to integer requires an `unsafe` block or function
+   ┌─ pointer_address_cast.fe:13:5
+   │
+13 │     p as usize
+   │     ^^^^^^^^^^ cast of raw pointer to integer
+   │
+   = an allocation's address is unspecified, so safe code cannot depend on it
+
+error[8-0165]: cast of raw pointer to integer requires an `unsafe` block or function
+   ┌─ pointer_address_cast.fe:17:5
+   │
+17 │     p as usize as u256
+   │     ^^^^^^^^^^ cast of raw pointer to integer
+   │
+   = an allocation's address is unspecified, so safe code cannot depend on it
+
+error[8-0165]: cast of raw pointer to integer requires an `unsafe` block or function
+   ┌─ pointer_address_cast.fe:22:5
+   │
+22 │     h as usize
+   │     ^^^^^^^^^^ cast of raw pointer to integer
+   │
+   = an allocation's address is unspecified, so safe code cannot depend on it
+
+error[8-0165]: cast of raw pointer to integer requires an `unsafe` block or function
+   ┌─ pointer_address_cast.fe:26:5
+   │
+26 │     p as Word
+   │     ^^^^^^^^^ cast of raw pointer to integer
+   │
+   = an allocation's address is unspecified, so safe code cannot depend on it
+
+error[8-0165]: cast of raw pointer to integer requires an `unsafe` block or function
+   ┌─ pointer_address_cast.fe:31:5
+   │
+31 │     p as u256
+   │     ^^^^^^^^^ cast of raw pointer to integer
+   │
+   = an allocation's address is unspecified, so safe code cannot depend on it

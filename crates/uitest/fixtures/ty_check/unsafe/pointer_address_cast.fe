@@ -1,0 +1,60 @@
+use core::ptr::{StorPtr, addr_eq}
+
+struct Handle {
+    ptr: *u8,
+}
+
+struct Word {
+    value: usize,
+}
+
+// Rejected: an allocation's address is unspecified.
+pub fn address(_ p: *u8) -> usize {
+    p as usize
+}
+
+pub fn address_word(_ p: *u8) -> u256 {
+    p as usize as u256
+}
+
+// Rejected: so is a cast through newtypes on either side.
+pub fn handle_address(_ h: Handle) -> usize {
+    h as usize
+}
+
+pub fn wrapped_address(_ p: *u8) -> Word {
+    p as Word
+}
+
+// Rejected: a state pointer's slot is an integer too.
+pub fn slot(_ p: StorPtr<u256>) -> u256 {
+    p as u256
+}
+
+// Rejected: pointers have no `==`, and `addr_eq` is unsafe.
+pub fn same(_ p: *u8, _ q: *u8) -> bool {
+    p == q
+}
+
+pub fn same_addr(_ p: *u8, _ q: *u8) -> bool {
+    addr_eq(p, q)
+}
+
+// Rejected: nor do tuples and arrays of pointers.
+pub fn same_aggregate(_ p: *u8, _ q: *u8) -> bool {
+    (p,) == (q,) || [p, q] == [q, p]
+}
+
+// Accepted: unsafe code vouches for its use of the address.
+pub fn vouched(_ p: *u8, _ q: *u8) -> (usize, bool) {
+    unsafe { (p as usize, addr_eq(p, q)) }
+}
+
+// Accepted: making a pointer from an integer observes nothing.
+pub fn from_address(_ a: usize) -> *u8 {
+    a as *u8
+}
+
+pub fn retype(_ p: *u8) -> *u256 {
+    p as *u256
+}

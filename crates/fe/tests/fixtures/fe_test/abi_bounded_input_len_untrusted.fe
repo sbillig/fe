@@ -13,7 +13,8 @@ fn tail_input() -> (MemBuffer, MemArray<u256>) {
     var input = MemBuffer::new(32)
     var secret = MemArray<u256>::new_zeroed(1)
     secret[0] = 0x5ec2e7
-    let rel = (secret.ptr() as usize as u256) - (input.ptr() as usize as u256) - 32
+    // The forged offset depends on where the two allocations lie.
+    let rel = unsafe { (secret.ptr() as usize as u256) - (input.ptr() as usize as u256) - 32 }
     input.write_word(offset: 0, value: rel + 32)
     (input, secret)
 }
@@ -25,7 +26,8 @@ fn head_input() -> (MemBuffer, MemArray<u256>) {
     var input = MemBuffer::new(64)
     var secret = MemArray<u256>::new_zeroed(1)
     secret[0] = 0x5ec2e7
-    let rel = (secret.ptr() as usize as u256) - (input.ptr() as usize as u256) - 64
+    // The forged offset depends on where the two allocations lie.
+    let rel = unsafe { (secret.ptr() as usize as u256) - (input.ptr() as usize as u256) - 64 }
     input.write_word(offset: 0, value: 32)
     input.write_word(offset: 32, value: rel + 32)
     (input, secret)
@@ -79,7 +81,8 @@ pub contract Decoder {
             var input = MemBuffer::new(32)
             var secret = MemArray<u256>::new_zeroed(1)
             secret[0] = 0x5ec2e7
-            let rel = (secret.ptr() as usize as u256) - (input.ptr() as usize as u256) - 32
+            // The forged length depends on where the two allocations lie.
+            let rel = unsafe { (secret.ptr() as usize as u256) - (input.ptr() as usize as u256) - 32 }
             input.write_word(offset: 0, value: rel / 32 + 1)
             let a: DynArray<u256> = <DynArray<u256> as Decode<Sol>>::decode_from_bounded(input.span(), 0, 0x100000)
             a.len() as u256

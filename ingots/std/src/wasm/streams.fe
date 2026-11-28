@@ -78,7 +78,7 @@ fn write_all(stream: u32, _ bytes: MemSpan) -> bool {
 // The address of the first byte of `bytes` in linear memory.
 /// The address of `bytes` as the boundary passes it.
 pub(ingot) fn address(_ bytes: MemSpan) -> u32 {
-    (bytes.ptr() as usize).downcast().unwrap()
+    unsafe { bytes.ptr() as usize }.downcast().unwrap()
 }
 
 /// The length of `bytes` as the boundary passes it.

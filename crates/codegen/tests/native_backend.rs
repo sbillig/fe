@@ -380,7 +380,7 @@ fn native_entry_keeps_its_arguments_for_std_env() {
 fn native_environ_reads_the_c_library_global() {
     let ir = with_top_mod_for_source(
         "native_environ.fe",
-        "extern {\n    fn __fe_native_environ() -> **u8\n}\npub fn main() -> i32 {\n    if unsafe { __fe_native_environ() } as usize == 0 { 1 } else { 0 }\n}\n",
+        "extern {\n    fn __fe_native_environ() -> **u8\n}\npub fn main() -> i32 {\n    if unsafe { __fe_native_environ() as usize } == 0 { 1 } else { 0 }\n}\n",
         |db, top_mod| fe_codegen::emit_module_native_ir(db, top_mod, fe_codegen::OptLevel::O0),
     )
     .unwrap();

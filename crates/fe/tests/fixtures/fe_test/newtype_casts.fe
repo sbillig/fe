@@ -81,10 +81,10 @@ fn keeps_an_aggregate_leaf() {
 fn rewraps_pointers() {
     let addr: usize = 64
     let mem = MemWrap { p: addr as *u256 } as MemOther
-    assert(mem.q as usize == 64)
+    assert(unsafe { mem.q as usize } == 64)
     let slot: u256 = 7
     let stor = StorWrap { p: slot as StorPtr<u256> } as StorOther
-    assert(stor.q as u256 == 7)
+    assert(unsafe { stor.q as u256 } == 7)
 }
 
 fn view_unwrap(_ w: W) -> u256 {

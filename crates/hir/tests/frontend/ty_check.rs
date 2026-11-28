@@ -207,10 +207,10 @@ fn valid(var counter: own Counter, pointer: *Counter) {
     db.assert_no_diags(top_mod);
 }
 #[test]
-fn pointer_equality_uses_the_eq_trait() {
+fn pointers_do_not_implement_eq() {
     let mut db = HirAnalysisTestDb::default();
     let file = db.new_stand_alone(
-        "pointer_equality_uses_the_eq_trait.fe".into(),
+        "pointers_do_not_implement_eq.fe".into(),
         r#"
 fn equal<T>(_ lhs: T, _ rhs: T) -> bool where T: core::ops::Eq {
     lhs == rhs
@@ -222,8 +222,16 @@ fn trigger(lhs: *u256, rhs: *u256) -> bool {
 "#,
     );
     let (top_mod, _) = db.top_mod(file);
+    let diags = diagnostics_for(&db, top_mod);
 
-    db.assert_no_diags(top_mod);
+    assert!(
+        diagnostics_contain(&diags, "`!=` can't be applied to `*u256`"),
+        "{diags:#?}"
+    );
+    assert!(
+        diagnostics_contain(&diags, "`core::ops::Eq` trait is not implemented"),
+        "{diags:#?}"
+    );
 }
 
 #[test]
@@ -255,7 +263,7 @@ fn pointer_equality_requires_matching_pointee_types() {
         "pointer_equality_requires_matching_pointee_types.fe".into(),
         r#"
 fn trigger(lhs: *u8, rhs: *u256) -> bool {
-    lhs == rhs
+    unsafe { core::ptr::addr_eq(lhs, rhs) }
 }
 "#,
     );

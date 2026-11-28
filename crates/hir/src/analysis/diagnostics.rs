@@ -6021,6 +6021,22 @@ impl DiagnosticVoucher for BodyDiag<'_> {
                 error_code,
             ),
 
+            BodyDiag::PointerAddressCastRequiresUnsafe { primary } => CompleteDiagnostic::new(
+                severity,
+                "cast of raw pointer to integer requires an `unsafe` block or function"
+                    .to_string(),
+                vec![SubDiagnostic::new(
+                    LabelStyle::Primary,
+                    "cast of raw pointer to integer".to_string(),
+                    primary.resolve(db),
+                )],
+                vec![
+                    "an allocation's address is unspecified, so safe code cannot depend on it"
+                        .to_string(),
+                ],
+                error_code,
+            ),
+
             BodyDiag::ConstantAddressAccess { primary } => CompleteDiagnostic::new(
                 severity,
                 "memory access at a constant address".to_string(),

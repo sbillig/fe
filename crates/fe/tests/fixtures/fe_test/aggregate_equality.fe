@@ -143,18 +143,6 @@ fn string_elements_use_core_method_bodies() {
     assert!([a, b] != [a, c])
 }
 
-#[test]
-fn pointer_elements_keep_address_equality() {
-    let a = core::ptr::alloc<u256>()
-    let b = core::ptr::alloc<u256>()
-    unsafe { *a = 7 }
-    unsafe { *b = 7 }
-    assert!((a,) == (a,))
-    assert!((a,) != (b,))
-    assert!([a, b] == [a, b])
-    assert!([a, b] != [b, a])
-}
-
 struct NeverEqual {}
 
 impl Eq for NeverEqual {

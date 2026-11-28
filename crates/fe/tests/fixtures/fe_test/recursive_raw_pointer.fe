@@ -128,7 +128,7 @@ fn test_recursive_params_returns_and_values() {
     unsafe { tail.next = tail }
     let head = core::ptr::alloc<Node>()
     unsafe { *head = make_node(value: 5, tail) }
-    assert(follow(head) == tail)
+    unsafe { assert(core::ptr::addr_eq(follow(head), tail)) }
     let second = follow(follow(head))
     unsafe { assert(second.value == 7) }
     unsafe { assert(node_sum(*head) == 12) }

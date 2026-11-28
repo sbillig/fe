@@ -1,4 +1,5 @@
 use core::abi::ByteInput
+use core::ptr::addr_eq
 
 struct Data {
     a: u256,
@@ -54,10 +55,6 @@ fn write_data(_ data: *Data, value: u256) {
 
 fn replace_holder_data(_ holder: *Holder, _ data: *Data) {
     unsafe { holder.data = data }
-}
-
-fn pointers_equal<T>(_ lhs: T, _ rhs: T) -> bool where T: core::ops::Eq {
-    lhs == rhs
 }
 
 #[test]
@@ -139,15 +136,18 @@ fn test_pointer_parameter_field_access() {
 fn test_pointer_equality() {
     let p = core::ptr::alloc<u256>()
     let q = core::ptr::alloc<u256>()
-    assert(p == p)
-    assert(p != q)
-    assert(core::ptr::offset(p, 0) == p)
-    assert(pointers_equal(p, p))
+    unsafe {
+        assert(addr_eq(p, p))
+        assert(!addr_eq(p, q))
+        assert(addr_eq(core::ptr::offset(p, 0), p))
+    }
 
     let p_bytes = core::ptr::cast<u256, u8>(p)
     let q_bytes = core::ptr::cast<u256, u8>(q)
-    assert(p_bytes != q_bytes)
-    assert(core::ptr::cast<u8, u256>(p_bytes) == p)
+    unsafe {
+        assert(!addr_eq(p_bytes, q_bytes))
+        assert(addr_eq(core::ptr::cast<u8, u256>(p_bytes), p))
+    }
 }
 
 #[test]

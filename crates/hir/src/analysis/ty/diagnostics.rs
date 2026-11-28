@@ -1416,6 +1416,10 @@ pub enum BodyDiag<'db> {
         primary: DynLazySpan<'db>,
         callee: CallableDef<'db>,
     },
+    /// A cast of a raw pointer to an integer outside an unsafe context.
+    PointerAddressCastRequiresUnsafe {
+        primary: DynLazySpan<'db>,
+    },
     /// A nonempty memory access at a constant address on the EVM, where
     /// every byte of memory belongs to an allocation.
     ConstantAddressAccess {
@@ -1709,6 +1713,7 @@ impl<'db> BodyDiag<'db> {
             Self::ConstFnEffectfulCall { .. } => 63,
             Self::UnsafeDerefRequiresUnsafe { .. } => 96,
             Self::UnsafeCallRequiresUnsafe { .. } => 97,
+            Self::PointerAddressCastRequiresUnsafe { .. } => 165,
             Self::ConstantAddressAccess { .. } => 164,
         }
     }
