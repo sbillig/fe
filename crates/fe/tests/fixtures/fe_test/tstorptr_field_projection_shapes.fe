@@ -44,7 +44,7 @@ pub contract C {
             let flag = s.flag
             let direct = unsafe { with (*flag) { flag_get() } }
             let via_method = s.read_plain_self()
-            let raw_slot = unsafe { s.flag as u256 }
+            let raw_slot = s.flag as u256
             var result = raw_slot
             if direct { result += 1 }
             if via_method { result += 2 }

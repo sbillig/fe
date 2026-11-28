@@ -28,7 +28,7 @@ fn test_calldata_ptr_readonly() uses (evm: std::evm::RawOps) {
 }
 
 fn read_calldata_triplet_ptr_offset() -> u256 uses (arr: std::evm::CalldataPtr<[u256; 3]>) {
-    unsafe { arr as u256 }
+    arr as u256
 }
 
 fn test_calldata_ptr_array_provider() uses (evm: std::evm::RawOps) {

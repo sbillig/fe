@@ -1,4 +1,4 @@
-use core::ptr::{StorPtr, addr_eq}
+use core::ptr::{StorPtr, TStorPtr, addr_eq}
 
 struct Handle {
     ptr: *u8,
@@ -26,7 +26,7 @@ pub fn wrapped_address(_ p: *u8) -> Word {
     p as Word
 }
 
-// Rejected: a state pointer's slot is an integer too.
+// Accepted: a state pointer's slot is specified, not placed.
 pub fn slot(_ p: StorPtr<u256>) -> u256 {
     p as u256
 }
@@ -57,4 +57,13 @@ pub fn from_address(_ a: usize) -> *u8 {
 
 pub fn retype(_ p: *u8) -> *u256 {
     p as *u256
+}
+
+// Accepted: so are a transient slot and a calldata offset.
+pub fn transient_slot(_ p: TStorPtr<u256>) -> u256 {
+    p as u256
+}
+
+pub fn calldata_offset(_ p: std::evm::CalldataPtr<u256>) -> u256 {
+    p as u256
 }

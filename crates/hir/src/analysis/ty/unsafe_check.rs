@@ -25,7 +25,7 @@ use std::iter;
 /// Reports the unsafe operations of a body that are outside an unsafe
 /// context: an `unsafe { .. }` block, or the body of an `unsafe fn`. These are
 /// dereferencing a raw pointer, explicitly or by selecting a field through
-/// it, casting a raw pointer to an integer, calling an `unsafe fn`, and
+/// it, casting a memory pointer to an integer, calling an `unsafe fn`, and
 /// initializing or writing an `unsafe` field.
 ///
 /// Also reports, inside unsafe contexts too, an access through a storage or
@@ -548,7 +548,13 @@ impl<'db> UnsafeChecker<'db, '_> {
                     .last()
                     .expect("a type peels to itself at least")
                 };
-                if leaf(*inner).as_ptr(self.db).is_some() && leaf(expr).is_integral(self.db) {
+                // A state pointer's slot or offset is specified, so only a
+                // memory pointer's address needs unsafe code.
+                if matches!(
+                    leaf(*inner).as_ptr(self.db),
+                    Some((_, AddressSpace::Memory))
+                ) && leaf(expr).is_integral(self.db)
+                {
                     self.push_unsafe(BodyDiag::PointerAddressCastRequiresUnsafe {
                         primary: expr.span(self.body).into(),
                     });

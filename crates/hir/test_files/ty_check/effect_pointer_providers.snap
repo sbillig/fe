@@ -259,27 +259,21 @@ note:
    │
 30 │   fn read_calldata_triplet_ptr_offset() -> u256 uses (arr: std::evm::CalldataPtr<[u256; 3]>) {
    │ ╭────────────────────────────────────────────────────────────────────────────────────────────^
-31 │ │     unsafe { arr as u256 }
+31 │ │     arr as u256
 32 │ │ }
    │ ╰─^ u256
 
 note:
    ┌─ effect_pointer_providers.fe:31:5
    │
-31 │     unsafe { arr as u256 }
-   │     ^^^^^^^^^^^^^^^^^^^^^^ u256
+31 │     arr as u256
+   │     ^^^ CalldataPtr<[u256; 3]>
 
 note:
-   ┌─ effect_pointer_providers.fe:31:14
+   ┌─ effect_pointer_providers.fe:31:5
    │
-31 │     unsafe { arr as u256 }
-   │              ^^^ CalldataPtr<[u256; 3]>
-
-note:
-   ┌─ effect_pointer_providers.fe:31:14
-   │
-31 │     unsafe { arr as u256 }
-   │              ^^^^^^^^^^^ u256
+31 │     arr as u256
+   │     ^^^^^^^^^^^ u256
 
 note:
    ┌─ effect_pointer_providers.fe:34:68

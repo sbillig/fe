@@ -71,7 +71,7 @@ fn clear_zeroes_storage_places() uses (evm: mut Evm) {
         // A storage pointer held in memory is its slot.
         var pointer = pointer_at(5)
         unsafe { clear(mut pointer) }
-        assert(unsafe { pointer as u256 } == 0)
+        assert(pointer as u256 == 0)
     }
 }
 

@@ -5,8 +5,8 @@ use core::ptr::{StorPtr, TStorPtr}
 type Slot<T> = *T
 
 fn casts(p: *u256, s: StorPtr<u256>, t: TStorPtr<u256>) {
-    // A pointer converts to and from its address word, read in unsafe code.
-    let word = unsafe { s as u256 }
+    // A pointer converts to and from its address word.
+    let word = s as u256
     let _ = word as TStorPtr<u256>
     // A pointer never changes its space.
     let _ = p as StorPtr<u256>

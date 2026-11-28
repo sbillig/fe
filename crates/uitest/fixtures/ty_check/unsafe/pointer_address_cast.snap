@@ -72,11 +72,3 @@ error[8-0165]: cast of raw pointer to integer requires an `unsafe` block or func
    │     ^^^^^^^^^ cast of raw pointer to integer
    │
    = an allocation's address is unspecified, so safe code cannot depend on it
-
-error[8-0165]: cast of raw pointer to integer requires an `unsafe` block or function
-   ┌─ pointer_address_cast.fe:31:5
-   │
-31 │     p as u256
-   │     ^^^^^^^^^ cast of raw pointer to integer
-   │
-   = an allocation's address is unspecified, so safe code cannot depend on it
