@@ -1,0 +1,84 @@
+---
+source: crates/uitest/tests/ty_check.rs
+expression: diags
+input_file: fixtures/ty_check/unsafe/pointer_address_cast_hidden.fe
+---
+error[8-0055]: invalid cast
+   ┌─ pointer_address_cast_hidden.fe:52:5
+   │
+52 │     h as usize
+   │     ^^^^^^^^^^ cannot cast `Holder<T>` to `usize` with `as`
+   │
+   = `as` does not convert `T::Ptr`
+
+error[8-0055]: invalid cast
+   ┌─ pointer_address_cast_hidden.fe:66:5
+   │
+66 │     p as Wrap<T>
+   │     ^^^^^^^^^^^^ cannot cast `*u8` to `Wrap<T>` with `as`
+   │
+   = a memory pointer converts only to and from its `usize` address, and a state pointer to and from its `u256` slot or offset
+
+error[8-0165]: cast of raw pointer to integer requires an `unsafe` block or function
+   ┌─ pointer_address_cast_hidden.fe:31:5
+   │
+31 │     p as usize
+   │     ^^^^^^^^^^ cast of raw pointer to integer
+   │
+   = an allocation's address is unspecified, so safe code cannot depend on it
+
+error[8-0165]: cast of raw pointer to integer requires an `unsafe` block or function
+   ┌─ pointer_address_cast_hidden.fe:38:5
+   │
+38 │     h.ptr as usize
+   │     ^^^^^^^^^^^^^^ cast of raw pointer to integer
+   │
+   = an allocation's address is unspecified, so safe code cannot depend on it
+
+error[8-0165]: cast of raw pointer to integer requires an `unsafe` block or function
+   ┌─ pointer_address_cast_hidden.fe:45:5
+   │
+45 │     t.0 as usize
+   │     ^^^^^^^^^^^^ cast of raw pointer to integer
+   │
+   = an allocation's address is unspecified, so safe code cannot depend on it
+
+error[8-0165]: cast of raw pointer to integer requires an `unsafe` block or function
+   ┌─ pointer_address_cast_hidden.fe:59:5
+   │
+59 │     p as T::Word
+   │     ^^^^^^^^^^^^ cast of raw pointer to integer
+   │
+   = an allocation's address is unspecified, so safe code cannot depend on it
+
+error[8-0165]: cast of raw pointer to integer requires an `unsafe` block or function
+   ┌─ pointer_address_cast_hidden.fe:71:5
+   │
+71 │     o as usize
+   │     ^^^^^^^^^^ cast of raw pointer to integer
+   │
+   = an allocation's address is unspecified, so safe code cannot depend on it
+
+error[8-0165]: cast of raw pointer to integer requires an `unsafe` block or function
+   ┌─ pointer_address_cast_hidden.fe:75:5
+   │
+75 │     ((p,),) as usize
+   │     ^^^^^^^^^^^^^^^^ cast of raw pointer to integer
+   │
+   = an allocation's address is unspecified, so safe code cannot depend on it
+
+error[8-0165]: cast of raw pointer to integer requires an `unsafe` block or function
+   ┌─ pointer_address_cast_hidden.fe:80:22
+   │
+80 │     let f = |q: *u8| q as usize
+   │                      ^^^^^^^^^^ cast of raw pointer to integer
+   │
+   = an allocation's address is unspecified, so safe code cannot depend on it
+
+error[8-0165]: cast of raw pointer to integer requires an `unsafe` block or function
+   ┌─ pointer_address_cast_hidden.fe:86:5
+   │
+86 │     p as usize
+   │     ^^^^^^^^^^ cast of raw pointer to integer
+   │
+   = an allocation's address is unspecified, so safe code cannot depend on it

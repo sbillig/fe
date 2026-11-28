@@ -1,0 +1,87 @@
+// Each cast observes a memory address through a type that hides the pointer
+// or the address. Outside `unsafe`, each is either an unsafe cast or, where a
+// newtype's field type is an associated type, no cast at all: `as` peels the
+// field without the body's `where` clauses.
+
+trait Assoc {
+    type Ptr
+    type Word
+}
+
+struct Wrap<T: Assoc> {
+    inner: T::Word,
+}
+
+struct Holder<T: Assoc> {
+    ptr: T::Ptr,
+}
+
+struct Inner {
+    ptr: *u8,
+}
+
+struct Outer {
+    inner: Inner,
+}
+
+// The source is an associated type that is a pointer.
+pub fn assoc_source<T: Assoc>(_ p: T::Ptr) -> usize
+    where T: Assoc<Ptr = *u8>
+{
+    p as usize
+}
+
+// A field whose type is such an associated type.
+pub fn assoc_field<T: Assoc>(_ h: Holder<T>) -> usize
+    where T: Assoc<Ptr = *u8>
+{
+    h.ptr as usize
+}
+
+// A tuple element of that type.
+pub fn assoc_tuple_element<T: Assoc>(_ t: (T::Ptr, u8)) -> usize
+    where T: Assoc<Ptr = *u8>
+{
+    t.0 as usize
+}
+
+// A newtype over it: not a cast.
+pub fn assoc_newtype_source<T: Assoc>(_ h: Holder<T>) -> usize
+    where T: Assoc<Ptr = *u8>
+{
+    h as usize
+}
+
+// The target is an associated type that is an address.
+pub fn assoc_target<T: Assoc>(_ p: *u8) -> T::Word
+    where T: Assoc<Word = usize>
+{
+    p as T::Word
+}
+
+// The target is a newtype over one: not a cast.
+pub fn assoc_newtype_target<T: Assoc>(_ p: *u8) -> Wrap<T>
+    where T: Assoc<Word = usize>
+{
+    p as Wrap<T>
+}
+
+// Two layers of newtypes.
+pub fn two_layers(_ o: Outer) -> usize {
+    o as usize
+}
+
+pub fn two_layer_tuple(_ p: *u8) -> usize {
+    ((p,),) as usize
+}
+
+// A closure body.
+pub fn in_closure(_ p: *u8) -> usize {
+    let f = |q: *u8| q as usize
+    f(p)
+}
+
+// A `const fn` body.
+const fn in_const_fn(_ p: *u8) -> usize {
+    p as usize
+}
