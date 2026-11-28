@@ -53,23 +53,66 @@ fn library() {
     compare("ir/library.json", &ir_text(&library));
 }
 
-/// A type with a constant argument the compiler has not evaluated, here the default of a
-/// constant parameter, is keyed by where the constant's body is, and is the contract's when
-/// that is in the contract's ingot.
+/// A type is keyed in its canonical form: `Tagged<1>`, which leaves the default of its second
+/// parameter to the compiler, and `Tagged<1, 2>` are one entry, as a type and as the type an
+/// impl is for, and a field that takes the default has its length.
 #[test]
-fn unevaluated_constant_is_contract_entry() {
+fn defaulted_constant_is_evaluated() {
     let ir = serialize("const_default");
-    let keys = |file: &serde_json::Value| -> Vec<String> {
-        file["types"]
+    let keys = |file: &serde_json::Value, table: &str| -> Vec<String> {
+        file[table]
             .as_array()
             .unwrap()
             .iter()
             .map(|entry| entry["key"].as_str().unwrap().to_string())
             .collect()
     };
-    let unevaluated = |keys: &[String]| keys.iter().any(|key| key.contains("{unevaluated "));
-    assert!(unevaluated(&keys(&ir.contract)), "{:?}", keys(&ir.contract));
-    assert!(!unevaluated(&keys(&ir.library)), "{:?}", keys(&ir.library));
+    let named = |keys: Vec<String>| -> Vec<String> {
+        let of = ["Tagged", "Padded", "Row", "pass"];
+        keys.into_iter()
+            .filter(|key| of.iter().any(|name| key.contains(name)))
+            .collect()
+    };
+    assert_eq!(
+        named(keys(&ir.contract, "types")),
+        [
+            "const_default::Padded<1, 2>",
+            "const_default::Row<const_default::Narrow, 3>",
+            "const_default::Tagged<1, 2>",
+            "view const_default::Tagged<1, 2>",
+        ]
+    );
+    assert_eq!(
+        named(keys(&ir.contract, "funcs")),
+        [
+            "<const_default::Tagged<1, 2> as const_default::Weigh>::BASE",
+            "<const_default::Tagged<1, 2> as const_default::Weigh>::weigh",
+            "const_default::pass<const_default::Tagged<1, 2>>",
+        ]
+    );
+    let library = keys(&ir.library, "types");
+    for key in ["String<2>", "[u8; 2]", "[u8; 3]"] {
+        assert!(
+            library.iter().any(|other| other == key),
+            "{key}: {library:?}"
+        );
+    }
+}
+
+/// A type the compiler compiles can have no canonical form: a default whose evaluation
+/// faults, in a type whose layout never asks for it. It is refused by name.
+#[test]
+fn unevaluable_default_is_refused() {
+    let error = with_fixture("const_default_fault", |db, contracts| {
+        export_ir(db, *contracts.last().unwrap()).map(|_| ())
+    })
+    .expect_err("refused");
+    assert!(
+        error
+            .0
+            .contains("the compiler cannot evaluate `Phantom<0, (1 / 0)>`"),
+        "{error:?}"
+    );
 }
 
 /// An impl's two bodies of a `mut?` method, one per mode, have keys of their own, whether a

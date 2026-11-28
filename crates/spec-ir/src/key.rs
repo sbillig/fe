@@ -5,8 +5,9 @@
 //! An item is named by its path from its ingot (`core`, `std`, or the
 //! ingot's name, [`ingot_name`]; two ingots of one name in one serialization
 //! are refused). A type is rendered as Fe writes it, with every item by its
-//! path and every capability (`view`, `ref`, `mut`) shown, and a type argument
-//! the compiler has not evaluated marked as such. An instance is the function
+//! path, every capability (`view`, `ref`, `mut`) shown and every constant
+//! argument evaluated, a default among them ([`Keys::canonical`]): one type
+//! has one key however a body writes it. An instance is the function
 //! or constant it is an instance of, by the type its impl is for and the trait
 //! it implements at the instance's types, with its own type arguments, its
 //! receiver unless it is `self`, the body mode of a `mut?` function, the
@@ -28,14 +29,15 @@ use hir::{
         ty::{
             AddressSpace, RootProviderScope,
             binder::Binder,
-            const_ty::ConstTyData,
+            const_ty::{ConstCanonEnv, ConstCanonMode, ConstTyData, canonicalize_ty_for_mode},
+            trait_resolution::PredicateListId,
             ty_check::{BodyOwner, EffectParamSite},
             ty_def::{BorrowKind, PrimTy, TyBase, TyData, TyId},
             ty_lower::{CompleteSubst, ParamSchemaId},
         },
     },
     hir_def::{
-        CallableDef, GenericParamOwner, ItemKind, TopLevelMod, params::FuncParamMode,
+        CallableDef, GenericParamOwner, HirIngot, ItemKind, TopLevelMod, params::FuncParamMode,
         scope_graph::ScopeId,
     },
     semantic::{ProviderBinding, ProviderSource},
@@ -67,6 +69,21 @@ impl<'db> Keys<'db> {
             ingots: FxHashMap::default(),
             refused: None,
         }
+    }
+
+    /// The type `ty` is, however it is written: with every constant argument evaluated, an
+    /// omitted default among them. A body has a type as its source wrote it, `Tagged<1>` with
+    /// the default of the second parameter unevaluated beside `Tagged<1, 2>`, and the compiler
+    /// compares types in this form. A closed type is the same in every scope, so the scope
+    /// is the contract's ingot.
+    pub(crate) fn canonical(&self, ty: TyId<'db>) -> TyId<'db> {
+        let db = self.db;
+        let env = ConstCanonEnv::new(
+            self.ingot.root_mod(db).scope(),
+            PredicateListId::empty_list(db),
+            None,
+        );
+        canonicalize_ty_for_mode(db, ty, env, ConstCanonMode::Identity)
     }
 
     /// The key of `ty`, and whether it names something defined in the contract's ingot.
@@ -139,12 +156,29 @@ impl<'db> Keys<'db> {
         path.join("::")
     }
 
+    /// `ty` in its canonical form, rendered. A type the compiler compiles can have none: a
+    /// default whose evaluation faults, in a type whose layout never asks for it.
     fn ty(&mut self, ty: TyId<'db>) -> String {
+        let db = self.db;
+        let canonical = self.canonical(ty);
+        let key = self.rendered(canonical);
+        if canonical.has_invalid(db) {
+            self.refused = Some(format!(
+                "the compiler cannot evaluate `{}`: {}",
+                ty.pretty_print(db),
+                canonical.pretty_print(db)
+            ));
+        }
+        key
+    }
+
+    /// The canonical type `ty` as Fe writes it.
+    fn rendered(&mut self, ty: TyId<'db>) -> String {
         let db = self.db;
         match ty.data(db) {
             TyData::TyApp(..) => {
                 let (base, args) = ty.decompose_ty_app(db);
-                let args: Vec<_> = args.iter().map(|arg| self.ty(*arg)).collect();
+                let args: Vec<_> = args.iter().map(|arg| self.rendered(*arg)).collect();
                 match base.data(db) {
                     TyData::TyBase(TyBase::Prim(PrimTy::Tuple(1))) => format!("({},)", args[0]),
                     TyData::TyBase(TyBase::Prim(PrimTy::Tuple(_))) => {
@@ -167,7 +201,7 @@ impl<'db> Keys<'db> {
                     TyData::TyBase(TyBase::Prim(PrimTy::Ptr(AddressSpace::Memory))) => {
                         format!("*{}", args.join(", "))
                     }
-                    _ => format!("{}<{}>", self.ty(base), args.join(", ")),
+                    _ => format!("{}<{}>", self.rendered(base), args.join(", ")),
                 }
             }
             TyData::TyBase(base) => match base {
@@ -194,42 +228,40 @@ impl<'db> Keys<'db> {
                     format!("{{closure {} in {owner}}}{args}", def.expr.as_u32())
                 }
             },
-            // A value as Fe writes it; a constant the compiler has not evaluated to one, which
-            // can be a type of its own beside the value's, as what it is and where the body it
-            // comes from is. What the constant is of, and where it is defined, decide whose it is.
-            // A type a closed instance names holds no other constant: no variable or parameter
-            // (the instance is closed), no invalid constant (the program has no errors), no
-            // abstract expression (a closed one is evaluated), and no description, which the
-            // serializer refuses as a constant value too; one is refused by what it is.
+            // A value as Fe writes it. A canonical type a closed instance names holds no other
+            // constant, and no part that is not a type, unless the compiler cannot evaluate
+            // one: a default whose evaluation faults, in a type whose layout never asks for
+            // it. One is refused by what it is.
             TyData::ConstTy(constant) => {
                 let printed = constant.pretty_print_concrete(db);
                 self.ty(constant.ty(db));
-                let (kind, scope) = match constant.data(db) {
+                let kind = match constant.data(db) {
                     ConstTyData::Value(_) => return printed.to_string(),
-                    ConstTyData::Computation { source, .. } => {
-                        ("computation", Some(source.owner(db).scope()))
-                    }
-                    ConstTyData::UnEvaluated { body, .. } => ("unevaluated", Some(body.scope())),
-                    ConstTyData::TyVar(..) => ("variable", None),
-                    ConstTyData::TyParam(..) => ("parameter", None),
-                    ConstTyData::Description(_) => ("description", None),
-                    ConstTyData::Invalid(_) => ("invalid constant", None),
-                    ConstTyData::Abstract(..) => ("abstract expression", None),
+                    ConstTyData::Computation { .. } => "computation",
+                    ConstTyData::UnEvaluated { .. } => "unevaluated constant",
+                    ConstTyData::TyVar(..) => "variable",
+                    ConstTyData::TyParam(..) => "parameter",
+                    ConstTyData::Description(_) => "description",
+                    ConstTyData::Invalid(_) => "invalid constant",
+                    ConstTyData::Abstract(..) => "abstract expression",
                 };
-                match scope {
-                    Some(scope) => format!("{{{kind} {printed} in {}}}", self.scope(scope)),
-                    None => {
-                        self.refused = Some(format!("a constant `{printed}` that is a {kind}"));
-                        format!("{{{kind} {printed}}}")
-                    }
-                }
+                self.refused = Some(format!("a constant `{printed}` that is a {kind}"));
+                format!("{{{kind} {printed}}}")
             }
             TyData::Never => "!".to_string(),
             TyData::TyParam(_)
             | TyData::AssocTy(_)
             | TyData::QualifiedTy(_)
             | TyData::TyVar(_)
-            | TyData::Invalid(_) => format!("{{{}}}", ty.pretty_print(db)),
+            | TyData::Invalid(_) => {
+                let printed = ty.pretty_print(db);
+                let kind = match ty.data(db) {
+                    TyData::Invalid(_) => "invalid",
+                    _ => "not closed",
+                };
+                self.refused = Some(format!("a type `{printed}` that is {kind}"));
+                format!("{{{printed}}}")
+            }
         }
     }
 

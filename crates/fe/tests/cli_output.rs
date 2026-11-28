@@ -6061,6 +6061,76 @@ fn test_cli_build_spec_ir_workspace_member_dependency() {
     assert!(links(&read_json(&out.join("Foo.spec-ir.json")), &library));
 }
 
+#[test]
+fn test_cli_build_spec_ir_defaulted_constant_across_members() {
+    // `Foo` writes `b::Tagged<1>`, leaving the default of the second parameter to the
+    // compiler, and `Bar` writes `Tagged<1, 2>`: one type, under one key, in the library and in
+    // `Bar.spec-ir.json`.
+    let temp = tempdir().expect("tempdir");
+    let root = temp.path();
+    fs::write(
+        root.join("fe.toml"),
+        "[workspace]\nname = \"ws\"\nversion = \"0.1.0\"\nmembers = [\n  { path = \"ingots/a\", name = \"a\" },\n  { path = \"ingots/b\", name = \"b\" },\n]\n",
+    )
+    .expect("write workspace fe.toml");
+    fs::create_dir_all(root.join("ingots/a/src")).expect("a dir");
+    fs::create_dir_all(root.join("ingots/b/src")).expect("b dir");
+    fs::write(
+        root.join("ingots/a/fe.toml"),
+        "[ingot]\nname = \"a\"\nversion = \"0.1.0\"\n\n[dependencies]\nb = { path = \"../b\" }\n",
+    )
+    .expect("write a fe.toml");
+    fs::write(
+        root.join("ingots/b/fe.toml"),
+        "[ingot]\nname = \"b\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write b fe.toml");
+    let contract = |name: &str, tagged: &str| {
+        format!(
+            "pub msg {name}Msg {{\n    #[selector = sol(\"run(uint256)\")]\n    Run {{ v: u256 }} -> u256,\n}}\n\npub contract {name} {{\n    recv {name}Msg {{\n        Run {{ v }} -> u256 {{\n            let tagged: {tagged} = Tagged {{ x: v }}\n            tagged.x\n        }}\n    }}\n}}\n"
+        )
+    };
+    fs::write(
+        root.join("ingots/a/src/main.fe"),
+        format!("use b::Tagged\n\n{}", contract("Foo", "Tagged<1>")),
+    )
+    .expect("write a main.fe");
+    fs::write(
+        root.join("ingots/b/src/lib.fe"),
+        format!(
+            "pub struct Tagged<const N: usize, const L: usize = {{ N + 1 }}> {{\n    pub x: u256,\n}}\n\n{}",
+            contract("Bar", "Tagged<1, 2>")
+        ),
+    )
+    .expect("write b lib.fe");
+    let out = root.join("out");
+    let (output, code) = run_fe_main(&[
+        "build",
+        "--emit",
+        "spec-ir",
+        "--out-dir",
+        out.to_str().expect("out utf8"),
+        root.to_str().expect("root utf8"),
+    ]);
+    assert_eq!(code, 0, "{output}");
+    let library = read_json(&out.join("spec-ir.library.json"));
+    let bar = read_json(&out.join("Bar.spec-ir.json"));
+    let tagged = |file: &Value| -> Vec<String> {
+        file["types"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry["key"].as_str())
+            .filter(|key| key.contains("Tagged"))
+            .map(str::to_string)
+            .collect()
+    };
+    assert_eq!(tagged(&library), ["b::Tagged<1, 2>"]);
+    assert_eq!(tagged(&bar), ["b::Tagged<1, 2>"]);
+    assert!(links(&bar, &library));
+    assert!(links(&read_json(&out.join("Foo.spec-ir.json")), &library));
+}
+
 /// An app calling `{dir}::helper`, with the dependencies `deps` as (alias, directory, version),
 /// each an ingot named by its directory up to a `_`.
 fn write_app_with_dependency(root: &Path, dir: &str, deps: &[(&str, &str, &str)]) {
