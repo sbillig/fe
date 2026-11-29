@@ -28,6 +28,29 @@ enum Uneven {
     Word(u256),
 }
 
+enum Never {}
+
+// Each variant counts, inhabited or not: the layout sizes the payload by all.
+enum Leak {
+    Unit,
+    Dead(u256, Never),
+}
+
+enum LeakPayload {
+    Short(u8),
+    Dead(u256, Never),
+}
+
+enum LeakPtr {
+    Unit,
+    Dead(*u8, Never),
+}
+
+enum EmptyPayload {
+    Unit,
+    Dead(Never),
+}
+
 enum Flag {
     Off,
     On,
@@ -61,6 +84,17 @@ pub fn handle_span(_ a: MemArray<Handle>) -> usize {
 // Rejected: a shorter variant leaves payload bytes unwritten.
 pub fn uneven_span(_ a: MemArray<Uneven>) -> usize {
     a.span().len()
+}
+
+// Rejected: a variant the program cannot build still sizes the payload. An
+// uninhabited payload of no bytes is rejected too: `Never` is no plain data.
+pub fn leak_spans(
+    _ a: MemArray<Leak>,
+    _ b: MemArray<LeakPayload>,
+    _ c: MemArray<LeakPtr>,
+    _ d: MemArray<EmptyPayload>,
+) -> usize {
+    a.span().len() + b.span().len() + c.span().len() + d.span().len()
 }
 
 // Rejected: nothing says `T` is plain data.

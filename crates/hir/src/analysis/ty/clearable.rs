@@ -18,7 +18,8 @@
 //! pointers, and without layouts that leave bytes unwritten: an enum whose
 //! variants differ in payload, and, where memory aligns fields (native and
 //! WebAssembly), any aggregate with more than one field or an enum with a
-//! payload, which may hold padding.
+//! payload, which may hold padding. It looks at every variant of an enum,
+//! uninhabited or not, as the layout does.
 //!
 //! No `impl` item implements either trait; the trait solver proves a goal
 //! through the components named here.
@@ -141,12 +142,15 @@ fn marker_components<'db>(
             if marker == Marker::Clearable && is_enum && ty.is_enum_variant_uninhabited(db, 0) {
                 return None;
             }
+            // A clearable value is never of an uninhabited variant. Plain data
+            // is about bytes, and the layout sizes the payload by every
+            // variant, inhabited or not.
             let variants: Vec<_> = adt
                 .fields(db)
                 .iter()
                 .enumerate()
                 .filter(|&(variant_idx, _)| {
-                    !is_enum || !ty.is_enum_variant_uninhabited(db, variant_idx)
+                    plain || !is_enum || !ty.is_enum_variant_uninhabited(db, variant_idx)
                 })
                 .map(|(_, variant)| variant)
                 .collect();
