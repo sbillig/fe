@@ -3,7 +3,7 @@ mod load;
 use std::fmt::Write;
 
 use load::{FIXTURES, compare, with_fixture};
-use serde_json::json;
+use serde_json::{Value, json};
 use spec_ir::{SpecIr, export_ir, ir_text, merge_library};
 
 /// The fixtures with IR golden files, by `tests/fixtures` path.
@@ -53,20 +53,60 @@ fn library() {
     compare("ir/library.json", &ir_text(&library));
 }
 
+/// The keys of the entries of `table` of `file`, in its order.
+fn keys(file: &Value, table: &str) -> Vec<String> {
+    let entries = file[table].as_array().unwrap().iter();
+    entries
+        .map(|entry| entry["key"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// A key names an entry by what it is: a recv arm by the msg variant it handles, a contract
+/// field by its name, a closure by its place among its body's closures, a constant of an enum
+/// by the enum's path. So `grown/key_names`, which is `key_names` with a variant and its arm,
+/// a field and a statement added before its own, has every key of `key_names`.
+#[test]
+fn keys_name_entries_by_meaning() {
+    let all = |name: &str| -> Vec<String> {
+        let ir = serialize(name);
+        let tables = [&ir.contract, &ir.library]
+            .map(|file| [keys(file, "types"), keys(file, "funcs")].concat());
+        tables.concat()
+    };
+    let (base, grown) = (all("key_names"), all("grown/key_names"));
+    let own: Vec<_> = keys(&serialize("key_names").contract, "funcs")
+        .into_iter()
+        .filter(|key| key.contains("KeyNames") || key.contains("Mode"))
+        .collect();
+    assert_eq!(
+        own,
+        [
+            "<u256 as key_names::Run<key_names::Mode::Slow>>::run",
+            "core::iter::Collection::fold<[u256; 2], u256, {closure 0 in \
+             key_names::KeyNames::recv<key_names::KeysMsg::Sum>}>",
+            "core::iter::Collection::fold<[u256; 2], u256, {closure 1 in \
+             key_names::KeyNames::recv<key_names::KeysMsg::Sum>}>",
+            "key_names::KeyNames::init",
+            "key_names::KeyNames::recv<_>",
+            "key_names::KeyNames::recv<key_names::KeysMsg::Bump>",
+            "key_names::KeyNames::recv<key_names::KeysMsg::Sum>",
+            "key_names::bump uses (0 mut: key_names::Store = key_names::KeyNames.store as place \
+             storage -> key_names::Store key_names::Store)",
+            "{closure 0 in key_names::KeyNames::recv<key_names::KeysMsg::Sum>}::call#mut",
+            "{closure 1 in key_names::KeyNames::recv<key_names::KeysMsg::Sum>}::call#mut",
+        ]
+    );
+    let renamed: Vec<_> = base.iter().filter(|key| !grown.contains(key)).collect();
+    assert!(renamed.is_empty(), "{renamed:?}");
+    assert!(grown.contains(&"key_names::KeyNames::recv<key_names::KeysMsg::First>".to_string()));
+}
+
 /// A type is keyed in its canonical form: `Tagged<1>`, which leaves the default of its second
 /// parameter to the compiler, and `Tagged<1, 2>` are one entry, as a type and as the type an
 /// impl is for, and a field that takes the default has its length.
 #[test]
 fn defaulted_constant_is_evaluated() {
     let ir = serialize("const_default");
-    let keys = |file: &serde_json::Value, table: &str| -> Vec<String> {
-        file[table]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|entry| entry["key"].as_str().unwrap().to_string())
-            .collect()
-    };
     let named = |keys: Vec<String>| -> Vec<String> {
         let of = ["Tagged", "Padded", "Row", "pass"];
         keys.into_iter()

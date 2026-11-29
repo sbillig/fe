@@ -1,0 +1,54 @@
+// What a key names an entry by: a recv arm by the msg variant it handles, a
+// contract field by its name, a closure by its place among its body's
+// closures, and a constant of an enum by the enum's path.
+// `grown/key_names.fe` is this contract with a variant, a field and a
+// statement added before these.
+struct Store {
+    n: u256,
+}
+
+fn bump(_ by: u256) uses (store: mut Store) {
+    store.n += by
+}
+
+enum Mode {
+    Fast,
+    Slow,
+}
+
+trait Run<const M: Mode> {
+    fn run(self) -> u256
+}
+
+impl Run<Mode::Slow> for u256 {
+    fn run(self) -> u256 {
+        self + 2
+    }
+}
+
+msg KeysMsg {
+    #[selector = 1]
+    Sum { a: u256, b: u256 } -> u256,
+    #[selector = 2]
+    Bump { by: u256 },
+}
+
+pub contract KeyNames {
+    mut store: Store,
+
+    recv {
+        KeysMsg::Sum { a, b } -> u256 {
+            let xs: [u256; 2] = [a, b]
+            let once = xs.fold(0, |acc, x| acc + x)
+            xs.fold(once, |acc, x| acc + x.run())
+        }
+
+        KeysMsg::Bump { by } uses (mut store) {
+            bump(by)
+        }
+
+        _ uses (mut store) {
+            bump(1)
+        }
+    }
+}

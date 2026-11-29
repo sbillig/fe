@@ -1,0 +1,59 @@
+// `key_names.fe` with a variant and its arm, a field and a statement added
+// before its own: none of its keys changes.
+struct Store {
+    n: u256,
+}
+
+fn bump(_ by: u256) uses (store: mut Store) {
+    store.n += by
+}
+
+enum Mode {
+    Fast,
+    Slow,
+}
+
+trait Run<const M: Mode> {
+    fn run(self) -> u256
+}
+
+impl Run<Mode::Slow> for u256 {
+    fn run(self) -> u256 {
+        self + 2
+    }
+}
+
+msg KeysMsg {
+    #[selector = 3]
+    First -> u256,
+    #[selector = 1]
+    Sum { a: u256, b: u256 } -> u256,
+    #[selector = 2]
+    Bump { by: u256 },
+}
+
+pub contract KeyNames {
+    mut first: u256,
+    mut store: Store,
+
+    recv {
+        KeysMsg::First {} -> u256 uses (first) {
+            first
+        }
+
+        KeysMsg::Sum { a, b } -> u256 {
+            let doubled = [a * 2, b * 2]
+            let xs: [u256; 2] = [a, b]
+            let once = xs.fold(doubled[0] - a * 2, |acc, x| acc + x)
+            xs.fold(once, |acc, x| acc + x.run())
+        }
+
+        KeysMsg::Bump { by } uses (mut store) {
+            bump(by)
+        }
+
+        _ uses (mut store) {
+            bump(1)
+        }
+    }
+}

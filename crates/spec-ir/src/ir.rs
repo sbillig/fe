@@ -43,7 +43,7 @@ use hir::{
                 runtime_builtin_func_kind,
             },
             drop_glue::{adt_drop_impl, implements_drop, ty_has_drop_glue},
-            ty_check::{BodyOwner, LocalBinding},
+            ty_check::{BodyOwner, LocalBinding, recv_arm_resolution},
             ty_def::{BorrowKind, CapabilityKind, PrimTy, TyBase, TyData, TyId, prim_int_bits},
         },
     },
@@ -521,10 +521,15 @@ impl<'db> IrExport<'db> {
                 contract,
                 recv_idx,
                 arm_idx,
-            } => format!(
-                "recv arm {arm_idx} of recv block {recv_idx} of {}",
-                contract_title(db, contract)
-            ),
+            } => {
+                let title = contract_title(db, contract);
+                match recv_arm_resolution(db, contract, recv_idx, arm_idx).variant {
+                    Some(variant) => {
+                        format!("recv arm `{}` of {title}", variant.ty.pretty_print(db))
+                    }
+                    None => format!("fallback recv arm of {title}"),
+                }
+            }
             _ => describe(db, key),
         };
         if let BodyOwner::Func(func, _) = owner {
@@ -1539,7 +1544,7 @@ impl<'db> BodyWriter<'_, 'db> {
     }
 }
 
-fn space(space: AddressSpace) -> &'static str {
+pub(crate) fn space(space: AddressSpace) -> &'static str {
     match space {
         AddressSpace::Memory => "memory",
         AddressSpace::Storage => "storage",

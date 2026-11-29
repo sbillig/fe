@@ -14,6 +14,12 @@
 //! providers its effects are bound to, and the spaces of the places its
 //! parameters name.
 //!
+//! A key names what an entry is, not where its source is: a recv arm is the
+//! arm for the msg variant it handles (`C::recv<M::V>`, `C::recv<_>` for the
+//! arm that takes any other call) and a contract field is named, so adding
+//! an arm or a field renames no other key. A closure has no name: it is
+//! numbered among the closures of the body it is written in.
+//!
 //! An entry is the contract's when anything its key names is defined in the
 //! contract's ingot: an item, the scope of a method or a body, or a constant.
 //! The environment an instance was resolved in (`ImplEnv`) and the proofs
@@ -25,27 +31,27 @@ use common::ingot::{Ingot, IngotKind};
 use hir::{
     analysis::{
         HirAnalysisDb,
-        semantic::SemanticInstanceKey,
+        semantic::{SemConstId, SemConstScalar, SemConstValue, SemanticInstanceKey},
         ty::{
-            AddressSpace, RootProviderScope,
+            AddressSpace, ProviderKind, RootProviderScope, RootProviderSiteKind,
             binder::Binder,
             const_ty::{ConstCanonEnv, ConstCanonMode, ConstTyData, canonicalize_ty_for_mode},
             trait_resolution::PredicateListId,
-            ty_check::{BodyOwner, EffectParamSite},
-            ty_def::{BorrowKind, PrimTy, TyBase, TyData, TyId},
+            ty_check::{BodyOwner, EffectParamSite, recv_arm_resolution},
+            ty_def::{BorrowKind, ClosureDef, PrimTy, TyBase, TyData, TyId},
             ty_lower::{CompleteSubst, ParamSchemaId},
         },
     },
     hir_def::{
-        CallableDef, GenericParamOwner, HirIngot, ItemKind, TopLevelMod, params::FuncParamMode,
-        scope_graph::ScopeId,
+        CallableDef, Contract, Expr, GenericParamOwner, HirIngot, ItemKind, Partial, TopLevelMod,
+        params::FuncParamMode, scope_graph::ScopeId,
     },
     semantic::{ProviderBinding, ProviderSource},
 };
 use mir::runtime::stable_key::module_path_components_for_scope;
 use rustc_hash::FxHashMap;
 
-use crate::{Unsupported, assoc_const_name};
+use crate::{Unsupported, assoc_const_name, ir::space};
 
 /// Renders keys for a serialization of a contract of `ingot`, and records
 /// whether a key names an item of `ingot`: such an entry is the contract's,
@@ -219,13 +225,7 @@ impl<'db> Keys<'db> {
                     CallableDef::StructCtor(item) => format!("fn {}", self.item((*item).into())),
                 },
                 TyBase::Closure(closure) => {
-                    let def = closure.def(db);
-                    let owner = match BodyOwner::closure_parent(db, def) {
-                        Some(owner) => self.owner_path(owner),
-                        None => self.scope(def.body.scope()),
-                    };
-                    let args = self.args(closure.parent_args(db));
-                    format!("{{closure {} in {owner}}}{args}", def.expr.as_u32())
+                    self.closure(closure.def(db)) + &self.args(closure.parent_args(db))
                 }
             },
             // A value as Fe writes it. A canonical type a closed instance names holds no other
@@ -236,7 +236,7 @@ impl<'db> Keys<'db> {
                 let printed = constant.pretty_print_concrete(db);
                 self.ty(constant.ty(db));
                 let kind = match constant.data(db) {
-                    ConstTyData::Value(_) => return printed.to_string(),
+                    ConstTyData::Value(value) => return self.value(value.value()),
                     ConstTyData::Computation { .. } => "computation",
                     ConstTyData::UnEvaluated { .. } => "unevaluated constant",
                     ConstTyData::TyVar(..) => "variable",
@@ -265,6 +265,88 @@ impl<'db> Keys<'db> {
         }
     }
 
+    /// The constant `value` as Fe writes it, with the type of a struct or an enum by its key.
+    fn value(&mut self, value: SemConstId<'db>) -> String {
+        let db = self.db;
+        let mut list = |values: &[SemConstId<'db>]| {
+            let values: Vec<_> = values.iter().map(|value| self.value(*value)).collect();
+            values.join(", ")
+        };
+        match value.value(db) {
+            SemConstValue::Unit => "()".to_string(),
+            SemConstValue::Scalar { value, .. } => match value {
+                SemConstScalar::Bool(value) => value.to_string(),
+                SemConstScalar::Int { value } => value.to_string(),
+                SemConstScalar::Bytes(bytes) => {
+                    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+                    format!("0x{hex}")
+                }
+            },
+            SemConstValue::Tuple { elems, .. } => match &**elems {
+                [_] => format!("({},)", list(elems)),
+                elems => format!("({})", list(elems)),
+            },
+            SemConstValue::Array { elems, .. } => format!("[{}]", list(elems)),
+            SemConstValue::Struct { ty, fields } => {
+                let fields = list(fields);
+                format!("{}({fields})", self.ty(*ty))
+            }
+            SemConstValue::Enum {
+                ty,
+                variant,
+                fields,
+            } => {
+                let fields = match list(fields) {
+                    fields if fields.is_empty() => fields,
+                    fields => format!("({fields})"),
+                };
+                let name = ty
+                    .as_enum(db)
+                    .and_then(|def| def.variants(db).nth(variant.0 as usize))
+                    .and_then(|variant| variant.name(db));
+                let name = name.map_or("variant", |name| name.data(db));
+                format!("{}::{name}{fields}", self.ty(*ty))
+            }
+            SemConstValue::Description(term) => {
+                let printed = term.pretty_print_concrete(db);
+                self.refused = Some(format!("a constant `{printed}` that has no value"));
+                format!("{{description {printed}}}")
+            }
+        }
+    }
+
+    /// The closure `def` by its place among the closures of the body it is written in, in the
+    /// order of their expressions: an expression's own number changes with any edit before it.
+    fn closure(&mut self, def: ClosureDef<'db>) -> String {
+        let db = self.db;
+        let owner = match BodyOwner::closure_parent(db, def) {
+            Some(owner) => self.owner_path(owner),
+            None => self.scope(def.body.scope()),
+        };
+        let earlier = def.body.exprs(db).iter().filter(|(expr, data)| {
+            *expr < def.expr && matches!(data, Partial::Present(Expr::Closure { .. }))
+        });
+        format!("{{closure {} in {owner}}}", earlier.count())
+    }
+
+    /// The recv arm `arm_idx` of block `recv_idx` of `contract` by the msg variant it handles,
+    /// which no other arm of the contract does, or as the arm that takes any other call.
+    fn recv_arm(&mut self, contract: Contract<'db>, recv_idx: u32, arm_idx: u32) -> String {
+        let db = self.db;
+        let arm = contract.recv_arm(db, recv_idx as usize, arm_idx as usize);
+        let handled = match recv_arm_resolution(db, contract, recv_idx, arm_idx).variant {
+            Some(variant) => self.ty(variant.ty),
+            None if arm.is_some_and(|arm| arm.is_fallback(db)) => "_".to_string(),
+            None => {
+                self.refused = Some(format!(
+                    "arm {arm_idx} of recv block {recv_idx} handles no msg variant"
+                ));
+                "?".to_string()
+            }
+        };
+        format!("{}::recv<{handled}>", self.item(contract.into()))
+    }
+
     /// `<args>`, or nothing if there are none.
     fn args(&mut self, args: &[TyId<'db>]) -> String {
         if args.is_empty() {
@@ -286,10 +368,7 @@ impl<'db> Keys<'db> {
                 contract,
                 recv_idx,
                 arm_idx,
-            } => format!(
-                "{}::recv{recv_idx}::arm{arm_idx}",
-                self.item(contract.into())
-            ),
+            } => self.recv_arm(contract, recv_idx, arm_idx),
             BodyOwner::AnonConstBody { body, .. } => {
                 format!("const block in {}", self.scope(body.scope()))
             }
@@ -443,7 +522,7 @@ impl<'db> Keys<'db> {
             let spaces: Vec<_> = effects
                 .param_spaces(db)
                 .iter()
-                .map(|(param, space)| format!("{param}: {space:?}"))
+                .map(|(param, at)| format!("{param}: {}", space(*at)))
                 .collect();
             out.push_str(&format!(" at ({})", spaces.join(", ")));
         }
@@ -451,13 +530,22 @@ impl<'db> Keys<'db> {
     }
 
     fn provider(&mut self, binding: &ProviderBinding<'db>) -> String {
+        let db = self.db;
         let source = match &binding.source {
             ProviderSource::UsesParam {
                 site,
                 requirement_idx,
             } => format!("{} uses {requirement_idx}", self.site(*site)),
             ProviderSource::ContractField { field } => {
-                format!("{}.field{}", self.item(field.contract.into()), field.index)
+                let contract = self.item(field.contract.into());
+                match field.scope(db).and_then(|scope| scope.name(db)) {
+                    Some(name) => format!("{contract}.{}", name.data(db)),
+                    None => {
+                        self.refused =
+                            Some(format!("field {} of `{contract}` has no name", field.index));
+                        format!("{contract}.?")
+                    }
+                }
             }
             ProviderSource::RootProvider {
                 scope,
@@ -467,10 +555,15 @@ impl<'db> Keys<'db> {
                     RootProviderScope::Func(func) => self.item((*func).into()),
                     RootProviderScope::Contract(contract) => self.item((*contract).into()),
                 };
+                let site = match registration.site_kind {
+                    RootProviderSiteKind::Func => "func",
+                    RootProviderSiteKind::Contract => "contract",
+                    RootProviderSiteKind::ContractInit => "init",
+                    RootProviderSiteKind::ContractRecvArm => "recv",
+                };
                 format!(
-                    "root {} of {scope} {:?}: {}",
+                    "root {} of {scope} {site}: {}",
                     registration.idx,
-                    registration.site_kind,
                     self.ty(registration.provider_ty)
                 )
             }
@@ -480,13 +573,16 @@ impl<'db> Keys<'db> {
             .target_ty
             .map(|ty| format!(" -> {}", self.ty(ty)))
             .unwrap_or_default();
+        let kind = match semantics.kind {
+            ProviderKind::RootObject => "object",
+            ProviderKind::Place => "place",
+        };
         format!(
-            "{}{}: {} = {source} as {:?} {:?}{target} {}",
+            "{}{}: {} = {source} as {kind} {}{target} {}",
             binding.provider_idx,
             if binding.is_mut { " mut" } else { "" },
             self.ty(binding.provider_ty),
-            semantics.kind,
-            semantics.address_space,
+            space(semantics.address_space),
             self.ty(semantics.provider_ty),
         )
     }
@@ -504,17 +600,8 @@ impl<'db> Keys<'db> {
                 contract,
                 recv_idx,
                 arm_idx,
-            } => format!(
-                "{}::recv{recv_idx}::arm{arm_idx}",
-                self.item(contract.into())
-            ),
-            EffectParamSite::Closure(def) => {
-                let owner = match BodyOwner::closure_parent(self.db, def) {
-                    Some(owner) => self.owner_path(owner),
-                    None => self.scope(def.body.scope()),
-                };
-                format!("{{closure {} in {owner}}}", def.expr.as_u32())
-            }
+            } => self.recv_arm(contract, recv_idx, arm_idx),
+            EffectParamSite::Closure(def) => self.closure(def),
         }
     }
 }
