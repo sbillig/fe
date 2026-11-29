@@ -58,13 +58,13 @@ tracing-tree = "0.4.0"
 wasm-bindgen-test = "0.3"
 semver = "1.0.26"
 petgraph = "0.8"
-sonatina-ir = { git = "https://github.com/sbillig/sonatina", rev = "023ca46f842a794937254b8581cc4d352b979543" }
-sonatina-triple = { git = "https://github.com/sbillig/sonatina", rev = "023ca46f842a794937254b8581cc4d352b979543" }
-sonatina-codegen = { git = "https://github.com/sbillig/sonatina", rev = "023ca46f842a794937254b8581cc4d352b979543" }
-sonatina-cranelift = { git = "https://github.com/sbillig/sonatina", rev = "023ca46f842a794937254b8581cc4d352b979543" }
-sonatina-wasm = { git = "https://github.com/sbillig/sonatina", rev = "023ca46f842a794937254b8581cc4d352b979543" }
-sonatina-verifier = { git = "https://github.com/sbillig/sonatina", rev = "023ca46f842a794937254b8581cc4d352b979543" }
-sonatina-sp1 = { git = "https://github.com/sbillig/sonatina", rev = "023ca46f842a794937254b8581cc4d352b979543" }
+sonatina-ir = { git = "https://github.com/sbillig/sonatina", rev = "fe14848259756ea0833cfbc30be52fe287827d14" }
+sonatina-triple = { git = "https://github.com/sbillig/sonatina", rev = "fe14848259756ea0833cfbc30be52fe287827d14" }
+sonatina-codegen = { git = "https://github.com/sbillig/sonatina", rev = "fe14848259756ea0833cfbc30be52fe287827d14" }
+sonatina-cranelift = { git = "https://github.com/sbillig/sonatina", rev = "fe14848259756ea0833cfbc30be52fe287827d14" }
+sonatina-wasm = { git = "https://github.com/sbillig/sonatina", rev = "fe14848259756ea0833cfbc30be52fe287827d14" }
+sonatina-verifier = { git = "https://github.com/sbillig/sonatina", rev = "fe14848259756ea0833cfbc30be52fe287827d14" }
+sonatina-sp1 = { git = "https://github.com/sbillig/sonatina", rev = "fe14848259756ea0833cfbc30be52fe287827d14" }
 
 [profile.dev]
 # Set to 0 to make the build faster and debugging more difficult.
