@@ -5025,8 +5025,8 @@ def MemSlice_byte_len_u64 (self : MemSlice_u64) : FeM UInt256 := do
   let v3 ← checkedMul self.len (UInt256.ofNat 8)
   return v3
 
-/-- `MemSlice<u64>::as_bytes` -/
-def MemSlice_as_bytes_u64 (self : MemSlice_u64) : FeM MemSlice_u8 := do
+/-- `MemSlice<u64>::as_bytes_unchecked` -/
+def MemSlice_as_bytes_unchecked_u64 (self : MemSlice_u64) : FeM MemSlice_u8 := do
   -- MemSlice::from_raw_parts(ptr: cast<T, u8>(self.ptr), len: self.byte_len())
   let v2 ← cast_u64_u8 self.ptr
   let v3 ← MemSlice_byte_len_u64 self
@@ -5042,9 +5042,9 @@ def MemSlice_copy_from_u64 (self : MemSlice_u64) (source : MemSlice_u64) : FeM (
     let v5 ← index_out_of_bounds
     nomatch v5
   else
-    -- copy(dest: byte_ptr(self.ptr), source: source.as_bytes())
+    -- copy(dest: byte_ptr(self.ptr), source: source.as_bytes_unchecked())
     let v9 ← byte_ptr_u64 self.ptr
-    let v10 ← MemSlice_as_bytes_u64 source
+    let v10 ← MemSlice_as_bytes_unchecked_u64 source
     let _ ← copy v9 v10
     return ((), self)
 

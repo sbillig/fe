@@ -42,6 +42,19 @@ pub struct Transient {}
 /// this trait; it cannot be implemented.
 pub trait Clearable {}
 
+/// A type whose every byte in memory is plain data: written when the value
+/// was, and never a memory or code address. Its bytes may be read as bytes,
+/// as `MemSlice::as_bytes` does: an allocation's address is unspecified, so
+/// safe code must not read one out of a value's bytes, nor stale bytes a
+/// shorter enum variant or alignment padding leaves unwritten. Integers,
+/// `bool`, `String`, state and calldata pointers are plain data, and so are
+/// arrays, tuples and structs of plain data without `unsafe` fields, and
+/// enums whose variants have no fields or which have one variant. Where
+/// memory aligns fields (native and WebAssembly), a tuple or struct of more
+/// than one field and an enum with fields are not. The compiler implements
+/// this trait; it cannot be implemented.
+pub trait PlainData {}
+
 // Built-in primitive types are trivially copyable.
 impl Copy for () {}
 impl<const N: usize> Copy for String<N> {}

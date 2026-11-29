@@ -1,5 +1,5 @@
 use super::intrinsic::size_of
-use super::marker::{Clearable, Copy}
+use super::marker::{Clearable, Copy, PlainData}
 use super::mem::{drop, forget, needs_drop}
 use super::num::{Bounded, IntDowncast, IntWord, from_be, from_le, to_be, to_le, word_to_usize}
 use super::option::Option
@@ -230,9 +230,9 @@ impl<T> MemArray<T> {
     }
 
     /// The same allocation, counted in bytes. The elements are `Copy`, so
-    /// none is left undestroyed.
+    /// none is left undestroyed, and `PlainData`, so no byte is an address.
     pub fn into_bytes(own self) -> MemArray<u8>
-        where T: Copy
+        where T: Copy + PlainData
     {
         // The bytes take over the allocation from the array, which is gone.
         let bytes = unsafe {
@@ -249,14 +249,18 @@ impl<T> MemArray<T> {
         unsafe { MemSlice::from_raw_parts(ptr: self.ptr, len: self.len) }
     }
 
-    pub fn span(self) -> ref MemSpan {
+    /// The elements' bytes; see `MemSlice::as_bytes`.
+    pub fn span(self) -> ref MemSpan
+        where T: PlainData
+    {
         self.as_slice().as_bytes()
     }
 
     /// The array's bytes, in the same allocation. The elements are `Copy`,
-    /// so none is left undestroyed.
+    /// so none is left undestroyed, and `PlainData`, so no byte is an
+    /// address.
     pub fn into_buffer(own self) -> MemBuffer
-        where T: Copy
+        where T: Copy + PlainData
     {
         let len = self.byte_len()
         // The array's initialized bytes fill its allocation, which the
@@ -592,7 +596,7 @@ impl<T> MemVec<T> {
         self.reserve(source.len())
         // `reserve` made room, and the copy initializes the added elements.
         unsafe {
-            copy(dest: byte_ptr(elem(self.ptr, self.len)), source: source.as_bytes())
+            copy(dest: byte_ptr(elem(self.ptr, self.len)), source: source.as_bytes_unchecked())
             self.len += source.len()
         }
     }
@@ -645,8 +649,20 @@ impl<T> MemSlice<T> {
         self.len * size_of<T>()
     }
 
-    pub fn as_bytes(self) -> ref MemSpan {
-        unsafe { MemSlice::from_raw_parts(ptr: cast<T, u8>(self.ptr), len: self.byte_len()) }
+    /// The elements' bytes. `T` is `PlainData`: an allocation's address is
+    /// unspecified, so the bytes of a pointer, or of a value holding one such
+    /// as a `Box`, must not reach safe code.
+    pub fn as_bytes(self) -> ref MemSpan
+        where T: PlainData
+    {
+        unsafe { self.as_bytes_unchecked() }
+    }
+
+    /// The elements' bytes, of any `T`. The caller must not let a result
+    /// depend on an address or an unwritten byte among them, as copying them
+    /// whole to another `T` does not.
+    pub unsafe fn as_bytes_unchecked(self) -> ref MemSpan {
+        MemSlice::from_raw_parts(ptr: cast<T, u8>(self.ptr), len: self.byte_len())
     }
 
     /// The range `start..start + len`, if this slice contains it; pass it to
@@ -793,7 +809,7 @@ impl<T> MemSlice<T> {
             index_out_of_bounds()
         }
         // Both ranges are live views of `len` elements; they may overlap.
-        unsafe { copy(dest: byte_ptr(self.ptr), source: source.as_bytes()) }
+        unsafe { copy(dest: byte_ptr(self.ptr), source: source.as_bytes_unchecked()) }
     }
 
     /// Copies the `len` elements from `source` on over those from `dest`

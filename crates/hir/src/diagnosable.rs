@@ -1398,12 +1398,11 @@ impl<'db> ImplTrait<'db> {
         db: &'db dyn HirAnalysisDb,
         implementor: ImplementorId<'db>,
     ) -> Option<TyDiagCollection<'db>> {
-        let clearable =
-            ty::corelib::resolve_core_trait(db, self.scope(), &["marker", "Clearable"])?;
-        (implementor.trait_def(db) == clearable).then(|| {
+        let trait_ = implementor.trait_def(db);
+        ty::clearable::is_compiler_marker(db, trait_).then(|| {
             ty::diagnostics::ImplDiag::CompilerImplementedTrait {
                 primary: self.span().trait_ref().into(),
-                trait_: clearable,
+                trait_,
             }
             .into()
         })

@@ -71,7 +71,8 @@ fn aligned_record_bytes_and_stride() {
         tail: 0x6d,
     }
     assert!(packets.byte_len() == 28)
-    let bytes = packets.span()
+    // With padding, `Packet` is not plain data here: unsafe code reads its bytes.
+    let bytes = unsafe { packets.as_slice().as_bytes_unchecked() }
     // Padding at 1, 5 and 13 of each record holds no value.
     let expected: [(usize, u8); 22] = [
         (0, 0xa1), (2, 0x34), (3, 0x12), (4, 1), (6, 0x78), (7, 0x56), (8, 0xbc), (9, 0x9a),
@@ -89,7 +90,7 @@ fn aligned_record_bytes_and_stride() {
     assert!(packets[1].samples[1] == 0xabcd)
     assert!(packets[0].inner.code == 0x1234)
     assert!(packets[0].tail == 0x7e)
-    let bytes = packets.span()
+    let bytes = unsafe { packets.as_slice().as_bytes_unchecked() }
     assert!(bytes[16] == 0x68)
     assert!(bytes[17] == 0x24)
     assert!(bytes[22] == 0xcd)

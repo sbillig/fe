@@ -9,7 +9,7 @@ error[8-0097]: call to unsafe function `is_null` requires an `unsafe` block or f
    5 │     is_null(offset_bytes(p, usize::max() - addr + 1))
      │     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
      │
-     ┌─ src/ptr.fe:1328:15
+     ┌─ src/ptr.fe:1344:15
      │
-1328 │ pub unsafe fn is_null<T>(_ ptr: *T) -> bool {
+1344 │ pub unsafe fn is_null<T>(_ ptr: *T) -> bool {
      │               ------- callee defined here

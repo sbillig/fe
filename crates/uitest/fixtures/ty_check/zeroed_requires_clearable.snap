@@ -67,7 +67,7 @@ error[6-0003]: trait bound is not satisfied
  42 │     strings.zero()
     │             ^^^^ `DynString` doesn't implement `Clearable`
     │
-    ┌─ src/ptr.fe:314:18
+    ┌─ src/ptr.fe:318:18
     │
-314 │         where T: Clearable
+318 │         where T: Clearable
     │                  --------- required by this bound on `zero`

@@ -1,0 +1,110 @@
+// A byte view needs `PlainData` elements: an allocation's address is
+// unspecified, so safe code must not read one out of memory as bytes.
+use core::PlainData
+use core::ptr::{Box, MemArray, MemBuffer, MemSpan, StorPtr}
+
+struct Handle {
+    ptr: *u8,
+}
+
+struct Forged {
+    ptr: *u8,
+}
+
+struct Inner {
+    code: u16,
+    ready: bool,
+}
+
+struct Packet {
+    tag: u8,
+    inner: Inner,
+    samples: [u16; 3],
+    tail: u8,
+}
+
+enum Uneven {
+    Empty,
+    Word(u256),
+}
+
+enum Flag {
+    Off,
+    On,
+}
+
+enum Single {
+    Pair(u8, u256),
+}
+
+// Rejected: each holds a memory address.
+pub fn box_bytes(_ a: MemArray<Box<u256>>) -> u256 {
+    a.as_slice().as_bytes().read_word(0)
+}
+
+pub fn pointer_span(_ a: MemArray<*u8>) -> u256 {
+    a.span().read_word(0)
+}
+
+pub fn pointer_into_bytes(_ a: own MemArray<*u8>) -> MemArray<u8> {
+    a.into_bytes()
+}
+
+pub fn pointer_into_buffer(_ a: own MemArray<*u8>) -> MemBuffer {
+    a.into_buffer()
+}
+
+pub fn handle_span(_ a: MemArray<Handle>) -> usize {
+    a.span().len()
+}
+
+// Rejected: a shorter variant leaves payload bytes unwritten.
+pub fn uneven_span(_ a: MemArray<Uneven>) -> usize {
+    a.span().len()
+}
+
+// Rejected: nothing says `T` is plain data.
+pub fn generic_span<T>(_ a: MemArray<T>) -> usize {
+    a.span().len()
+}
+
+// Rejected: the compiler implements `PlainData`.
+impl PlainData for Forged {}
+
+// Accepted.
+pub fn byte_span(_ a: MemArray<u8>) -> usize {
+    a.span().len()
+}
+
+pub fn word_bytes(_ a: own MemArray<u256>) -> MemArray<u8> {
+    a.into_bytes()
+}
+
+pub fn packet_span(_ a: MemArray<Packet>) -> usize {
+    a.span().len()
+}
+
+pub fn nested_span(_ a: MemArray<([[u8; 2]; 3], (u16, [u256; 2]))>) -> usize {
+    a.span().len()
+}
+
+pub fn enum_spans(_ flags: MemArray<Flag>, _ singles: MemArray<Single>) -> usize {
+    flags.span().len() + singles.span().len()
+}
+
+pub fn slot_buffer(_ a: own MemArray<StorPtr<u256>>) -> MemBuffer {
+    a.into_buffer()
+}
+
+pub fn unit_span(_ a: MemArray<()>) -> usize {
+    a.span().len()
+}
+
+pub fn bounded_span<T: PlainData>(_ a: MemArray<T>) -> usize {
+    a.span().len()
+}
+
+// Accepted: unsafe code vouches for its use of the bytes.
+pub fn vouched_box_bytes(_ a: MemArray<Box<u256>>) -> ref MemSpan {
+    unsafe { a.as_slice().as_bytes_unchecked() }
+}

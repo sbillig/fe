@@ -133,6 +133,44 @@ fn constant_address_access_is_evm_only() {
     assert!(!native.contains("constant address"), "{native}");
 }
 
+// Native memory aligns fields, so an aggregate of more than one field may
+// hold padding no store writes, and is not plain data there.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn plain_data_excludes_padded_layouts_on_native() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/plain_data_native.fe");
+    let content = r#"
+use core::ptr::MemArray
+
+struct Pair { a: u8, b: u256 }
+struct Wrapped { inner: [u16; 3] }
+enum Single { Pair(u8, u256) }
+
+fn pairs(_ a: MemArray<Pair>) -> usize { a.span().len() }
+fn tuples(_ a: MemArray<(u8, u256)>) -> usize { a.span().len() }
+fn singles(_ a: MemArray<Single>) -> usize { a.span().len() }
+fn wrapped(_ a: MemArray<Wrapped>) -> usize { a.span().len() }
+fn arrays(_ a: MemArray<[u16; 3]>) -> usize { a.span().len() }
+"#;
+    let evm = error_headlines(&mut DriverDataBase::default(), path, content);
+    assert!(evm.is_empty(), "{evm:?}");
+
+    let mut db = DriverDataBase::default();
+    db.compilation_settings()
+        .set_target(&mut db)
+        .to(Target::Native);
+    let native = diagnostics(&mut db, path, content);
+    for ty in ["`Pair`", "`(u8, u256)`", "`Single`"] {
+        assert!(
+            native.contains(&format!("{ty} doesn't implement `PlainData`")),
+            "{native}"
+        );
+    }
+    for ty in ["`Wrapped`", "`[u16; 3]`"] {
+        assert!(!native.contains(&format!("{ty} doesn't")), "{native}");
+    }
+}
+
 // `std` declares C functions without checks, as it does compiler intrinsics,
 // but not variadic ones: each fixed parameter takes one C integer register.
 #[cfg(not(target_arch = "wasm32"))]

@@ -94,7 +94,7 @@ core MemBuffer_span_ref unsafe-block 1 of 1
 core MemBuffer_try_new unsafe-block 1 of 2
 core MemBuffer_try_new unsafe-block 2 of 2
 core MemBuffer_with_capacity unsafe-block 1 of 1
-core MemSlice_as_bytes_u64 unsafe-block 1 of 1
+core MemSlice_as_bytes_unchecked_u64 unsafe-fn the whole body
 core MemSlice_copy_from_u64 unsafe-block 1 of 1
 core MemSlice_empty_u8 unsafe-block 1 of 1
 core MemSlice_from_raw_parts_mut_u64 unsafe-fn the whole body

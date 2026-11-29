@@ -24,7 +24,7 @@ use crate::analysis::{
     HirAnalysisDb,
     ty::{
         canonical::{Canonical, Solution},
-        clearable::clearable_implementor,
+        clearable::marker_implementor,
         closure::callable_implementor,
         fold::TyFoldable,
         sol_codec::sol_codec_implementor,
@@ -197,9 +197,9 @@ enum Clause<'db> {
     /// function item, that is the goal's self type (`ty::closure`), built
     /// from the goal in its own table.
     Callable,
-    /// The compiler's `Clearable` implementation for the goal's self type
-    /// (`ty::clearable`), proved through its component types.
-    Clearable,
+    /// The compiler's `Clearable` or `PlainData` implementation for the
+    /// goal's self type (`ty::clearable`), proved through its component types.
+    Marker,
     /// The compiler's `LaneCodec<T>` implementation for std's Solidity codec
     /// and a `T` without a `SolPacked` encoding (`ty::sol_codec`).
     SolCodec,
@@ -440,8 +440,8 @@ impl<'db> ResolutionContext for TraitResolutionContext<'db> {
         if callable_implementor(self.db, prepared.normalized_goal).is_some() {
             clauses.push(Clause::Callable);
         }
-        if clearable_implementor(self.db, prepared.normalized_goal).is_some() {
-            clauses.push(Clause::Clearable);
+        if marker_implementor(self.db, prepared.normalized_goal).is_some() {
+            clauses.push(Clause::Marker);
         }
         if sol_codec_implementor(
             self.db,
@@ -552,9 +552,9 @@ impl<'db> ResolutionContext for TraitResolutionContext<'db> {
                 }
                 ImplementorId::assumption(self.db, query.goal.fold_with(self.db, &mut table))
             }
-            Clause::Clearable => {
+            Clause::Marker => {
                 let Some((selected_impl, remaining_goals)) =
-                    clearable_implementor(self.db, normalized_goal)
+                    marker_implementor(self.db, normalized_goal)
                 else {
                     return Ok(Transition::Reject);
                 };

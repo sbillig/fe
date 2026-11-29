@@ -437,7 +437,9 @@ pub fn main() -> i32 {
         samples: [0x5678, 0x9abc, 0xdef0],
         tail: 0x7e,
     }
-    let bytes = packets.span()
+    // Padding and a shorter variant's payload are not plain data: unsafe
+    // code reads these bytes.
+    let bytes = unsafe { packets.as_slice().as_bytes_unchecked() }
     // The tag, then `inner` at its two-byte alignment, `samples` and `tail`.
     let offsets: [usize; 9] = [0, 2, 3, 4, 6, 7, 8, 11, 12]
     let expected: [u8; 9] = [0xa1, 0x34, 0x12, 1, 0x78, 0x56, 0xbc, 0xde, 0x7e]
@@ -450,7 +452,7 @@ pub fn main() -> i32 {
     assert!(choices.byte_len() == 2 * core::size_of<Choice>())
     choices[0] = Choice::Wide(0x0102030405060708, 0x0a0b)
     choices[1] = Choice::Small(0x5c)
-    let bytes = choices.span()
+    let bytes = unsafe { choices.as_slice().as_bytes_unchecked() }
     // Both payloads start at the u64's eight-byte alignment.
     assert!(bytes[0] == 1 && bytes[8] == 0x08 && bytes[15] == 0x01 && bytes[16] == 0x0b)
     assert!(bytes[24] == 0 && bytes[32] == 0x5c)
