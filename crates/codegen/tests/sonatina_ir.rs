@@ -248,7 +248,7 @@ fn checked_sidecars(
             }
         }
         let json: Value = serde_json::from_str(&serde_json::to_string(sidecar).unwrap()).unwrap();
-        assert_eq!(json["version"], 6);
+        assert_eq!(json["version"], 7);
         for section in array(&json["sections"]) {
             let lowering = &section["lowering"];
             let source_ir = lowering["source_ir"].as_str().unwrap();
@@ -279,98 +279,105 @@ fn checked_sidecars(
                     "{name}: {fname} restores the free pointer at -O0"
                 );
             }
-            let steps = &lowering["machine_steps"];
-            let text = |snap: &Value| snap["text"].as_str().unwrap().to_string();
-            let mut funcs: BTreeMap<_, _> = array(&steps["lowered"])
-                .iter()
-                .map(|snap| (snap["func"].as_str().unwrap().to_string(), snap))
-                .collect();
-            for pass in array(&steps["passes"]) {
-                for func in array(&pass["steps"])
+            // The split before machine lowering is one `edge_split` pass.
+            let pre = array(&lowering["pre_machine_steps"]["passes"]);
+            assert!(
+                pre.len() == 1 && pre[0]["kind"] == "edge_split",
+                "{name}: {pre:?}"
+            );
+            for (key, ir) in [
+                ("machine_steps", "machine_ir"),
+                ("pre_machine_steps", "source_ir"),
+            ] {
+                let steps = &lowering[key];
+                let text = |snap: &Value| snap["text"].as_str().unwrap().to_string();
+                let mut funcs: BTreeMap<_, _> = array(&steps["lowered"])
                     .iter()
-                    .flat_map(|step| array(&step["funcs"]))
-                {
-                    let out = &func["out"];
-                    let input = funcs
-                        .insert(out["func"].as_str().unwrap().to_string(), out)
-                        .unwrap_or_else(|| panic!("{name}: a new function"));
-                    // Each inserted phi heads its block of the output, each replaced value
-                    // has one, and each term's instructions are of the step input.
-                    let gvn = &func["facts"]["gvn"];
-                    if gvn.is_null() {
-                        continue;
-                    }
-                    let inserted = array(&gvn["phis"]);
-                    for phi in inserted {
-                        let line = format!("v{}.i256 = phi ", phi["phi"]);
-                        assert!(
-                            text(out).split("\n\n").any(|block| block
-                                .contains(&format!("    block{}:\n", phi["block"]))
-                                && block.contains(&line)),
-                            "{name}: no inserted {line} in block{}",
-                            phi["block"]
-                        );
-                    }
-                    for value_phi in array(&gvn["value_phis"]) {
-                        assert!(inserted.iter().any(|phi| phi["phi"] == value_phi[1]));
-                    }
-                    let insts: HashSet<_> = array(&input["insts"])
+                    .map(|snap| (snap["func"].as_str().unwrap().to_string(), snap))
+                    .collect();
+                for pass in array(&steps["passes"]) {
+                    for func in array(&pass["steps"])
                         .iter()
-                        .flat_map(array)
-                        .filter_map(Value::as_u64)
-                        .collect();
-                    let mut terms: Vec<_> = inserted.iter().map(|phi| &phi["term"]).collect();
-                    while let Some(term) = terms.pop() {
-                        match term.get("inst") {
-                            Some(inst) => {
-                                assert!(
-                                    inst["inst"].as_u64().is_some_and(|id| insts.contains(&id)),
+                        .flat_map(|step| array(&step["funcs"]))
+                    {
+                        let out = &func["out"];
+                        let input = funcs
+                            .insert(out["func"].as_str().unwrap().to_string(), out)
+                            .unwrap_or_else(|| panic!("{name}: a new function"));
+                        // Each inserted phi heads its block of the output, each replaced value
+                        // has one, and each term's instructions are of the step input.
+                        let gvn = &func["facts"]["gvn"];
+                        if gvn.is_null() {
+                            continue;
+                        }
+                        let inserted = array(&gvn["phis"]);
+                        for phi in inserted {
+                            let line = format!("v{}.i256 = phi ", phi["phi"]);
+                            assert!(
+                                text(out).split("\n\n").any(|block| block
+                                    .contains(&format!("    block{}:\n", phi["block"]))
+                                    && block.contains(&line)),
+                                "{name}: no inserted {line} in block{}",
+                                phi["block"]
+                            );
+                        }
+                        for value_phi in array(&gvn["value_phis"]) {
+                            assert!(inserted.iter().any(|phi| phi["phi"] == value_phi[1]));
+                        }
+                        let insts: HashSet<_> = array(&input["insts"])
+                            .iter()
+                            .flat_map(array)
+                            .filter_map(Value::as_u64)
+                            .collect();
+                        let mut terms: Vec<_> = inserted.iter().map(|phi| &phi["term"]).collect();
+                        while let Some(term) = terms.pop() {
+                            match term.get("inst") {
+                                Some(inst) => {
+                                    assert!(
+                                        inst["inst"].as_u64().is_some_and(|id| insts.contains(&id)),
+                                        "{name}: {term}"
+                                    );
+                                    terms.extend(array(&inst["args"]));
+                                }
+                                None => assert!(
+                                    term.is_null()
+                                        || term.get("value").is_some_and(Value::is_u64)
+                                        || term.get("imm").is_some_and(Value::is_string),
                                     "{name}: {term}"
-                                );
-                                terms.extend(array(&inst["args"]));
+                                ),
                             }
-                            None => assert!(
-                                term.is_null()
-                                    || term.get("value").is_some_and(Value::is_u64)
-                                    || term.get("imm").is_some_and(Value::is_string),
-                                "{name}: {term}"
-                            ),
                         }
                     }
                 }
-            }
-            let funcs: BTreeMap<_, _> = funcs
-                .into_iter()
-                .map(|(func, snap)| (func, text(snap)))
-                .collect();
-            let mut machine = BTreeMap::new();
-            let mut current: Option<(String, String)> = None;
-            for line in lowering["machine_ir"]
-                .as_str()
-                .unwrap()
-                .split_inclusive('\n')
-            {
-                if line.starts_with("func ") {
-                    let func = line.split_once('%').unwrap().1.split('(').next().unwrap();
-                    current = Some((func.to_string(), String::new()));
-                }
-                if let Some((func, text)) = &mut current {
-                    text.push_str(line);
-                    if line == "}\n" {
-                        machine.insert(func.clone(), text.clone());
-                        current = None;
+                let funcs: BTreeMap<_, _> = funcs
+                    .into_iter()
+                    .map(|(func, snap)| (func, text(snap)))
+                    .collect();
+                let mut written = BTreeMap::new();
+                let mut current: Option<(String, String)> = None;
+                for line in lowering[ir].as_str().unwrap().split_inclusive('\n') {
+                    if line.starts_with("func ") {
+                        let func = line.split_once('%').unwrap().1.split('(').next().unwrap();
+                        current = Some((func.to_string(), String::new()));
+                    }
+                    if let Some((func, text)) = &mut current {
+                        text.push_str(line);
+                        if line == "}\n" {
+                            written.insert(func.clone(), text.clone());
+                            current = None;
+                        }
                     }
                 }
-            }
-            assert_eq!(funcs, machine, "{name}, {level:?}: the composed steps");
-            if level == OptLevel::O0 {
-                assert_eq!(steps["profile"], "off");
-                assert!(
-                    array(&steps["passes"])
-                        .iter()
-                        .all(|pass| !MACHINE_ROUND.contains(&pass["kind"].as_str().unwrap())),
-                    "{name}: a pass of the pass round at -O0"
-                );
+                assert_eq!(funcs, written, "{name}, {level:?}: the composed {key}");
+                if level == OptLevel::O0 {
+                    assert_eq!(steps["profile"], "off");
+                    assert!(
+                        array(&steps["passes"])
+                            .iter()
+                            .all(|pass| !MACHINE_ROUND.contains(&pass["kind"].as_str().unwrap())),
+                        "{name}: a pass of the pass round at -O0"
+                    );
+                }
             }
         }
     }

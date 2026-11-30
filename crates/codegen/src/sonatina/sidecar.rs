@@ -18,6 +18,9 @@
 //! `free_ptr_floor` of each heap malloc, each function's `restores_free_ptr` and
 //! `spill_reserve`, and the section's `fixed_slot_spills`. Frame words are counted from the
 //! arena base: frame word `w` is the bytes at `arena_base + 32 * w`.
+//!
+//! Version 7 adds each section's `pre_machine_steps`: the critical-edge split that makes
+//! `source_ir` from the module the IR pipeline left.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -47,7 +50,7 @@ use super::{
 use crate::{OptLevel, runtime_package::ensure_runtime_package_has_roots};
 
 /// The version of the sidecar format, raised with each change to it.
-pub const SIDECAR_VERSION: u32 = 6;
+pub const SIDECAR_VERSION: u32 = 7;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SonatinaSidecar {
@@ -72,7 +75,8 @@ pub struct SidecarSection {
 /// How the backend lowered the section (`SectionLowering` of Sonatina).
 #[derive(Debug, Clone, Serialize)]
 pub struct SidecarLowering {
-    /// The section's module after the backend's IR pipeline, which machine lowering reads.
+    /// The section's module after the backend's IR pipeline and its critical-edge split, which
+    /// machine lowering reads.
     pub source_ir: String,
     /// The machine module the section's code is emitted from.
     pub machine_ir: String,
@@ -87,6 +91,10 @@ pub struct SidecarLowering {
     pub redirects: Vec<SidecarRedirect>,
     /// How the machine stage turned the machine IR lowering built into `machine_ir`.
     pub machine_steps: SidecarMachineSteps,
+    /// The critical-edge split before machine lowering: `lowered` is each function as the IR
+    /// pipeline left it, and its one `edge_split` pass lists the functions the split changed,
+    /// as `source_ir` writes them.
+    pub pre_machine_steps: SidecarMachineSteps,
 }
 
 /// Each step of the machine stage (`MachineSteps` of Sonatina): `lowered`, with the `out` of
@@ -824,6 +832,7 @@ impl From<&SectionLowering> for SidecarLowering {
                 })
                 .collect(),
             machine_steps: (&lowering.machine_steps).into(),
+            pre_machine_steps: (&lowering.pre_machine_steps).into(),
         }
     }
 }
