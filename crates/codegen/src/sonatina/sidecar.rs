@@ -34,6 +34,11 @@
 //! Version 10 records the `CfgCleanup` that ends each run of the dead code elimination in the
 //! cleanup as its own step: `mem_cleanup` has steps of kinds `dead_slots`, `mem_adce` (the dead
 //! code removed, before the cleanup) and `mem_cfg_cleanup` (after it).
+//!
+//! Version 11 records the sixteen passes of the EVM pipeline from the selection of a section's
+//! functions to the memory legalization in front of those, and `lowered` is each function just
+//! after the selection, with the declarations of the module, `start_decls`; a pass may change the
+//! declarations (`decls`), and add (`added`) or drop (`removed`) functions.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -48,7 +53,7 @@ use sonatina_codegen::{
         ObjectArtifact,
         lowering::{
             CodeLabel, CodePoint, DynSpInitLowering, FixedMallocRule, FuncSnap, GvnOperand,
-            GvnTerm, MachinePassKind, MachineSteps, MallocLowering, ObjLocLowering,
+            GvnTerm, MachinePass, MachinePassKind, MachineSteps, MallocLowering, ObjLocLowering,
             SectionLowering, SpillLocation, StableLowering, StackSlot, StepFacts, StepKind,
             WordRange,
         },
@@ -63,7 +68,7 @@ use super::{
 use crate::{OptLevel, runtime_package::ensure_runtime_package_has_roots};
 
 /// The version of the sidecar format, raised with each change to it.
-pub const SIDECAR_VERSION: u32 = 10;
+pub const SIDECAR_VERSION: u32 = 11;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SonatinaSidecar {
@@ -104,15 +109,16 @@ pub struct SidecarLowering {
     pub redirects: Vec<SidecarRedirect>,
     /// How the machine stage turned the machine IR lowering built into `machine_ir`.
     pub machine_steps: SidecarMachineSteps,
-    /// The memory legalization, the last passes of the IR pipeline and the critical-edge split
-    /// before machine lowering: `lowered` is each function just before the memory legalization,
-    /// and its passes are always `legalize_edge_split`, `mem_legalize`, `mem_cleanup`,
-    /// `raw_memory_cleanup`, `fold_fresh`, `keccak_words`, `promote_mallocs`, `unit_erasure` and
-    /// `edge_split`, in that order, each listing the functions it changed as it left them, those
-    /// of `edge_split` as `source_ir` writes them. Each has at most one step, of its own kind,
-    /// but `mem_cleanup`, whose steps are `dead_slots`, `mem_adce` and `mem_cfg_cleanup`, each
-    /// round of the cleanup loop taking them in turn, a step that changed no function left out.
-    pub pre_machine_steps: SidecarMachineSteps,
+    /// Every pass from the selection of the section's functions to the critical-edge split
+    /// before machine lowering: `lowered` is each function just after the selection and
+    /// `start_decls` the declarations of the module; the passes are always the twenty-five of
+    /// `PRE_PASSES` of the tests, `constref_specialize` to `edge_split`, in that order, each
+    /// listing the functions it changed as it left them, those of `edge_split` as `source_ir`
+    /// writes them. Each has at most one step, of its own kind, but `mem_cleanup`, whose steps
+    /// are `dead_slots`, `mem_adce` and `mem_cfg_cleanup`, each round of the cleanup loop taking
+    /// them in turn, a step that changed no function left out, and `prune_funcs` and
+    /// `post_validate_prune`, which have none.
+    pub pre_machine_steps: SidecarPreMachineSteps,
 }
 
 /// Each step of the machine stage (`MachineSteps` of Sonatina): `lowered`, with the `out` of
@@ -125,6 +131,38 @@ pub struct SidecarMachineSteps {
     pub lowered: Vec<SidecarFuncSnap>,
     /// The passes in the order they ran.
     pub passes: Vec<SidecarMachinePass>,
+}
+
+/// `SidecarMachineSteps` of the passes before the machine stage, which add and drop functions
+/// and change the declarations of the module.
+#[derive(Debug, Clone, Serialize)]
+pub struct SidecarPreMachineSteps {
+    /// `off`, `speed` or `size`.
+    pub profile: &'static str,
+    /// The target, the fixed memory limit, the struct and enum types and the global variables
+    /// of the section's module when `lowered` was taken, as the module writer writes them.
+    pub start_decls: String,
+    /// Every function of the section just after its functions were selected, in the order
+    /// the pipeline kept them in.
+    pub lowered: Vec<SidecarFuncSnap>,
+    /// The passes in the order they ran.
+    pub passes: Vec<SidecarPrePass>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SidecarPrePass {
+    /// The pass, as the snake case of `MachinePassKind`.
+    pub kind: &'static str,
+    /// The behavior the pass read of every function of the module, if it reads any.
+    pub func_behavior: Option<Vec<SidecarFuncSummary>>,
+    /// The declarations after the pass, if it changed them.
+    pub decls: Option<String>,
+    /// The functions the pass added, as they were when it ended, and the names of those it
+    /// dropped.
+    pub added: Vec<SidecarFuncSnap>,
+    pub removed: Vec<String>,
+    /// The steps that changed some function, in order.
+    pub steps: Vec<SidecarMachineStep>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -406,92 +444,166 @@ impl From<&StepFacts> for SidecarStepFacts {
     }
 }
 
+fn profile_name(profile: LateCleanupProfile) -> &'static str {
+    match profile {
+        LateCleanupProfile::Off => "off",
+        LateCleanupProfile::Speed => "speed",
+        LateCleanupProfile::Size => "size",
+    }
+}
+
+fn pass_name(kind: MachinePassKind) -> &'static str {
+    match kind {
+        MachinePassKind::CfgCleanup => "cfg_cleanup",
+        MachinePassKind::BranchCanonicalize => "branch_canonicalize",
+        MachinePassKind::ScalarCanonicalize => "scalar_canonicalize",
+        MachinePassKind::KnownBitsSimplify => "known_bits_simplify",
+        MachinePassKind::Sccp => "sccp",
+        MachinePassKind::Gvn => "gvn",
+        MachinePassKind::Adce => "adce",
+        MachinePassKind::LowerSwitches => "lower_switches",
+        MachinePassKind::BranchConditions => "branch_conditions",
+        MachinePassKind::CoalesceCopies => "coalesce_copies",
+        MachinePassKind::ConstrefSpecialize => "constref_specialize",
+        MachinePassKind::ConstData => "const_data",
+        MachinePassKind::ObjectCombine => "object_combine",
+        MachinePassKind::ObjOutParam => "obj_out_param",
+        MachinePassKind::ObjByvalAbi => "obj_byval_abi",
+        MachinePassKind::ObjAbiElide => "obj_abi_elide",
+        MachinePassKind::ObjLoadStore => "obj_load_store",
+        MachinePassKind::ObjLower => "obj_lower",
+        MachinePassKind::ExpandAbi => "expand_abi",
+        MachinePassKind::PruneFuncs => "prune_funcs",
+        MachinePassKind::EvmLegalize => "evm_legalize",
+        MachinePassKind::EvmLegalizeAdce => "evm_legalize_adce",
+        MachinePassKind::EvmLegalizeCfgCleanup => "evm_legalize_cfg_cleanup",
+        MachinePassKind::PostEvmLegalizeCfgCleanup => "post_evm_legalize_cfg_cleanup",
+        MachinePassKind::AggregateCleanup => "aggregate_cleanup",
+        MachinePassKind::PostValidatePrune => "post_validate_prune",
+        MachinePassKind::LegalizeEdgeSplit => "legalize_edge_split",
+        MachinePassKind::MemLegalize => "mem_legalize",
+        MachinePassKind::MemCleanup => "mem_cleanup",
+        MachinePassKind::RawMemoryCleanup => "raw_memory_cleanup",
+        MachinePassKind::FoldFresh => "fold_fresh",
+        MachinePassKind::KeccakWords => "keccak_words",
+        MachinePassKind::PromoteMallocs => "promote_mallocs",
+        MachinePassKind::UnitErasure => "unit_erasure",
+        MachinePassKind::EdgeSplit => "edge_split",
+    }
+}
+
+fn step_name(kind: StepKind) -> &'static str {
+    match kind {
+        StepKind::CfgCleanup => "cfg_cleanup",
+        StepKind::BranchCanonicalize => "branch_canonicalize",
+        StepKind::ScalarCanonicalize => "scalar_canonicalize",
+        StepKind::KnownBitsSimplify => "known_bits_simplify",
+        StepKind::SccpPrune => "sccp_prune",
+        StepKind::SccpFold => "sccp_fold",
+        StepKind::Adce => "adce",
+        StepKind::GvnPrune => "gvn_prune",
+        StepKind::GvnRewrite => "gvn_rewrite",
+        StepKind::LowerSwitches => "lower_switches",
+        StepKind::BranchConditions => "branch_conditions",
+        StepKind::CoalesceCopies => "coalesce_copies",
+        StepKind::ConstrefSpecialize => "constref_specialize",
+        StepKind::ConstData => "const_data",
+        StepKind::ObjectCombine => "object_combine",
+        StepKind::ObjOutParam => "obj_out_param",
+        StepKind::ObjByvalAbi => "obj_byval_abi",
+        StepKind::ObjAbiElide => "obj_abi_elide",
+        StepKind::ObjLoadStore => "obj_load_store",
+        StepKind::ObjLower => "obj_lower",
+        StepKind::ExpandAbi => "expand_abi",
+        StepKind::EvmLegalize => "evm_legalize",
+        StepKind::EvmLegalizeAdce => "evm_legalize_adce",
+        StepKind::EvmLegalizeCfgCleanup => "evm_legalize_cfg_cleanup",
+        StepKind::PostEvmLegalizeCfgCleanup => "post_evm_legalize_cfg_cleanup",
+        StepKind::AggregateCleanup => "aggregate_cleanup",
+        StepKind::LegalizeEdgeSplit => "legalize_edge_split",
+        StepKind::MemLegalize => "mem_legalize",
+        StepKind::DeadSlots => "dead_slots",
+        StepKind::MemAdce => "mem_adce",
+        StepKind::MemCfgCleanup => "mem_cfg_cleanup",
+        StepKind::RawMemoryCleanup => "raw_memory_cleanup",
+        StepKind::FoldFresh => "fold_fresh",
+        StepKind::KeccakWords => "keccak_words",
+        StepKind::PromoteMallocs => "promote_mallocs",
+        StepKind::UnitErasure => "unit_erasure",
+        StepKind::EdgeSplit => "edge_split",
+    }
+}
+
+fn func_behavior(pass: &MachinePass) -> Option<Vec<SidecarFuncSummary>> {
+    pass.func_behavior.as_ref().map(|summaries| {
+        summaries
+            .iter()
+            .map(|summary| SidecarFuncSummary {
+                func: summary.func.clone(),
+                noreturn: summary.noreturn,
+                will_return: summary.will_return,
+                reads: summary.reads,
+                writes: summary.writes,
+                mutates: summary.mutates,
+            })
+            .collect()
+    })
+}
+
+fn steps_of(pass: &MachinePass) -> Vec<SidecarMachineStep> {
+    pass.steps
+        .iter()
+        .map(|step| SidecarMachineStep {
+            kind: step_name(step.kind),
+            funcs: step
+                .funcs
+                .iter()
+                .map(|func| SidecarFuncStep {
+                    out: (&func.out).into(),
+                    facts: (&func.facts).into(),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
 impl From<&MachineSteps> for SidecarMachineSteps {
     fn from(steps: &MachineSteps) -> Self {
         Self {
-            profile: match steps.profile {
-                LateCleanupProfile::Off => "off",
-                LateCleanupProfile::Speed => "speed",
-                LateCleanupProfile::Size => "size",
-            },
+            profile: profile_name(steps.profile),
             lowered: steps.lowered.iter().map(SidecarFuncSnap::from).collect(),
             passes: steps
                 .passes
                 .iter()
                 .map(|pass| SidecarMachinePass {
-                    kind: match pass.kind {
-                        MachinePassKind::CfgCleanup => "cfg_cleanup",
-                        MachinePassKind::BranchCanonicalize => "branch_canonicalize",
-                        MachinePassKind::ScalarCanonicalize => "scalar_canonicalize",
-                        MachinePassKind::KnownBitsSimplify => "known_bits_simplify",
-                        MachinePassKind::Sccp => "sccp",
-                        MachinePassKind::Gvn => "gvn",
-                        MachinePassKind::Adce => "adce",
-                        MachinePassKind::LowerSwitches => "lower_switches",
-                        MachinePassKind::BranchConditions => "branch_conditions",
-                        MachinePassKind::CoalesceCopies => "coalesce_copies",
-                        MachinePassKind::LegalizeEdgeSplit => "legalize_edge_split",
-                        MachinePassKind::MemLegalize => "mem_legalize",
-                        MachinePassKind::MemCleanup => "mem_cleanup",
-                        MachinePassKind::RawMemoryCleanup => "raw_memory_cleanup",
-                        MachinePassKind::FoldFresh => "fold_fresh",
-                        MachinePassKind::KeccakWords => "keccak_words",
-                        MachinePassKind::PromoteMallocs => "promote_mallocs",
-                        MachinePassKind::UnitErasure => "unit_erasure",
-                        MachinePassKind::EdgeSplit => "edge_split",
-                    },
-                    func_behavior: pass.func_behavior.as_ref().map(|summaries| {
-                        summaries
-                            .iter()
-                            .map(|summary| SidecarFuncSummary {
-                                func: summary.func.clone(),
-                                noreturn: summary.noreturn,
-                                will_return: summary.will_return,
-                                reads: summary.reads,
-                                writes: summary.writes,
-                                mutates: summary.mutates,
-                            })
-                            .collect()
-                    }),
-                    steps: pass
-                        .steps
-                        .iter()
-                        .map(|step| SidecarMachineStep {
-                            kind: match step.kind {
-                                StepKind::CfgCleanup => "cfg_cleanup",
-                                StepKind::BranchCanonicalize => "branch_canonicalize",
-                                StepKind::ScalarCanonicalize => "scalar_canonicalize",
-                                StepKind::KnownBitsSimplify => "known_bits_simplify",
-                                StepKind::SccpPrune => "sccp_prune",
-                                StepKind::SccpFold => "sccp_fold",
-                                StepKind::Adce => "adce",
-                                StepKind::GvnPrune => "gvn_prune",
-                                StepKind::GvnRewrite => "gvn_rewrite",
-                                StepKind::LowerSwitches => "lower_switches",
-                                StepKind::BranchConditions => "branch_conditions",
-                                StepKind::CoalesceCopies => "coalesce_copies",
-                                StepKind::LegalizeEdgeSplit => "legalize_edge_split",
-                                StepKind::MemLegalize => "mem_legalize",
-                                StepKind::DeadSlots => "dead_slots",
-                                StepKind::MemAdce => "mem_adce",
-                                StepKind::MemCfgCleanup => "mem_cfg_cleanup",
-                                StepKind::RawMemoryCleanup => "raw_memory_cleanup",
-                                StepKind::FoldFresh => "fold_fresh",
-                                StepKind::KeccakWords => "keccak_words",
-                                StepKind::PromoteMallocs => "promote_mallocs",
-                                StepKind::UnitErasure => "unit_erasure",
-                                StepKind::EdgeSplit => "edge_split",
-                            },
-                            funcs: step
-                                .funcs
-                                .iter()
-                                .map(|func| SidecarFuncStep {
-                                    out: (&func.out).into(),
-                                    facts: (&func.facts).into(),
-                                })
-                                .collect(),
-                        })
-                        .collect(),
+                    kind: pass_name(pass.kind),
+                    func_behavior: func_behavior(pass),
+                    steps: steps_of(pass),
+                })
+                .collect(),
+        }
+    }
+}
+
+impl From<&MachineSteps> for SidecarPreMachineSteps {
+    fn from(steps: &MachineSteps) -> Self {
+        Self {
+            profile: profile_name(steps.profile),
+            start_decls: steps
+                .decls
+                .clone()
+                .expect("the record before the machine stage has declarations"),
+            lowered: steps.lowered.iter().map(SidecarFuncSnap::from).collect(),
+            passes: steps
+                .passes
+                .iter()
+                .map(|pass| SidecarPrePass {
+                    kind: pass_name(pass.kind),
+                    func_behavior: func_behavior(pass),
+                    decls: pass.decls.clone(),
+                    added: pass.added.iter().map(SidecarFuncSnap::from).collect(),
+                    removed: pass.removed.clone(),
+                    steps: steps_of(pass),
                 })
                 .collect(),
         }

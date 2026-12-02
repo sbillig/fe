@@ -171,8 +171,27 @@ const MACHINE_ROUND: [&str; 7] = [
 
 /// The passes of `pre_machine_steps`, in order, with the kinds of the steps each takes: at most one
 /// step of its own kind, but for `mem_cleanup`, whose steps are `dead_slots`, `mem_adce` and
-/// `mem_cfg_cleanup`.
-const PRE_PASSES: [(&str, &[&str]); 9] = [
+/// `mem_cfg_cleanup`, and none for the two prunes.
+const PRE_PASSES: [(&str, &[&str]); 25] = [
+    ("constref_specialize", &["constref_specialize"]),
+    ("const_data", &["const_data"]),
+    ("object_combine", &["object_combine"]),
+    ("obj_out_param", &["obj_out_param"]),
+    ("obj_byval_abi", &["obj_byval_abi"]),
+    ("obj_abi_elide", &["obj_abi_elide"]),
+    ("obj_load_store", &["obj_load_store"]),
+    ("obj_lower", &["obj_lower"]),
+    ("expand_abi", &["expand_abi"]),
+    ("prune_funcs", &[]),
+    ("evm_legalize", &["evm_legalize"]),
+    ("evm_legalize_adce", &["evm_legalize_adce"]),
+    ("evm_legalize_cfg_cleanup", &["evm_legalize_cfg_cleanup"]),
+    (
+        "post_evm_legalize_cfg_cleanup",
+        &["post_evm_legalize_cfg_cleanup"],
+    ),
+    ("aggregate_cleanup", &["aggregate_cleanup"]),
+    ("post_validate_prune", &[]),
     ("legalize_edge_split", &["legalize_edge_split"]),
     ("mem_legalize", &["mem_legalize"]),
     (
@@ -196,8 +215,9 @@ fn array(value: &Value) -> &Vec<Value> {
 /// In the JSON of each sidecar, the machine steps of each section compose to its `machine_ir`,
 /// every `alloca` and `evm_malloc` of a function's source IR has its placement, and at `-O0`
 /// no pass of the pass round runs and no function restores the free pointer. The passes of
-/// `pre_machine_steps` are `PRE_PASSES`, each with no behavior, steps of the kinds it takes and no
-/// facts, and `machine_steps` has no pass or step of them but `edge_split`.
+/// `pre_machine_steps` are `PRE_PASSES`, each with steps of the kinds it takes, no facts, and no
+/// behavior but for the two cleanups after the EVM legalization, and `machine_steps` has no pass or
+/// step of them but `edge_split`.
 fn checked_sidecars(
     db: &DriverDataBase,
     top_mod: TopLevelMod<'_>,
@@ -268,7 +288,7 @@ fn checked_sidecars(
             }
         }
         let json: Value = serde_json::from_str(&serde_json::to_string(sidecar).unwrap()).unwrap();
-        assert_eq!(json["version"], 10);
+        assert_eq!(json["version"], 11);
         for section in array(&json["sections"]) {
             let lowering = &section["lowering"];
             let source_ir = lowering["source_ir"].as_str().unwrap();
@@ -299,7 +319,7 @@ fn checked_sidecars(
                     "{name}: {fname} restores the free pointer at -O0"
                 );
             }
-            // The memory legalization, the last passes of the IR pipeline and the split before
+            // The passes from the selection of the section's functions to the split before
             // machine lowering.
             let pre = array(&lowering["pre_machine_steps"]["passes"]);
             assert_eq!(
@@ -309,10 +329,33 @@ fn checked_sidecars(
                 PRE_PASSES.map(|(pass, _)| pass),
                 "{name}"
             );
-            for (pass, (_, kinds)) in pre.iter().zip(PRE_PASSES) {
-                assert!(pass["func_behavior"].is_null(), "{name}");
+            for (pass, (kind, kinds)) in pre.iter().zip(PRE_PASSES) {
+                assert_eq!(
+                    pass["func_behavior"].is_null(),
+                    !matches!(
+                        kind,
+                        "evm_legalize_cfg_cleanup" | "post_evm_legalize_cfg_cleanup"
+                    ),
+                    "{name}: {kind}"
+                );
+                assert!(
+                    pass["decls"].is_null() || pass["decls"].is_string(),
+                    "{name}"
+                );
+                assert!(
+                    array(&pass["removed"]).iter().all(Value::is_string),
+                    "{name}"
+                );
+                assert!(
+                    kinds.is_empty()
+                        || array(&pass["added"])
+                            .iter()
+                            .all(|snap| snap["func"].is_string()),
+                    "{name}"
+                );
                 let steps = array(&pass["steps"]);
                 assert!(steps.len() <= 1 || kinds.len() > 1, "{name}");
+                assert!(!kinds.is_empty() || steps.is_empty(), "{name}");
                 for step in steps {
                     assert!(kinds.contains(&step["kind"].as_str().unwrap()), "{name}");
                     for func in array(&step["funcs"]) {
@@ -331,7 +374,7 @@ fn checked_sidecars(
                     }
                 }
             }
-            let only_pre = &PRE_PASSES[..8];
+            let only_pre = &PRE_PASSES[..PRE_PASSES.len() - 1];
             for pass in array(&lowering["machine_steps"]["passes"]) {
                 let kind = pass["kind"].as_str().unwrap();
                 assert!(!only_pre.iter().any(|(pass, _)| *pass == kind), "{name}");
@@ -353,7 +396,23 @@ fn checked_sidecars(
                     .iter()
                     .map(|snap| (snap["func"].as_str().unwrap().to_string(), snap))
                     .collect();
+                // Only the record before the machine stage has declarations and passes that
+                // add and drop functions.
+                let empty = Vec::new();
+                let mut decls = steps.get("start_decls");
+                assert_eq!(decls.is_some(), key == "pre_machine_steps", "{name}");
                 for pass in array(&steps["passes"]) {
+                    assert_eq!(pass.get("decls").is_some(), decls.is_some(), "{name}");
+                    if let Some(new) = pass.get("decls").filter(|new| !new.is_null()) {
+                        assert_ne!(Some(new), decls, "{name}: declarations listed unchanged");
+                        decls = Some(new);
+                    }
+                    for dropped in pass.get("removed").map_or(&empty, array) {
+                        assert!(
+                            funcs.remove(dropped.as_str().unwrap()).is_some(),
+                            "{name}: drops {dropped}"
+                        );
+                    }
                     for func in array(&pass["steps"])
                         .iter()
                         .flat_map(|step| array(&step["funcs"]))
@@ -406,6 +465,22 @@ fn checked_sidecars(
                             }
                         }
                     }
+                    for added in pass.get("added").map_or(&empty, array) {
+                        let func = added["func"].as_str().unwrap().to_string();
+                        assert!(
+                            funcs.insert(func.clone(), added).is_none(),
+                            "{name}: adds {func}, which the section has"
+                        );
+                    }
+                }
+                if let Some(decls) = decls {
+                    assert!(
+                        lowering[ir]
+                            .as_str()
+                            .unwrap()
+                            .starts_with(decls.as_str().unwrap()),
+                        "{name}: the declarations of the steps"
+                    );
                 }
                 let funcs: BTreeMap<_, _> = funcs
                     .into_iter()
