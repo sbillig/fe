@@ -30,6 +30,10 @@
 //! passes: `legalize_edge_split`, `mem_legalize`, `mem_cleanup` (steps of kinds `dead_slots` and
 //! `mem_adce`) and `raw_memory_cleanup`, and `lowered` is the module just before the memory
 //! legalization.
+//!
+//! Version 10 records the `CfgCleanup` that ends each run of the dead code elimination in the
+//! cleanup as its own step: `mem_cleanup` has steps of kinds `dead_slots`, `mem_adce` (the dead
+//! code removed, before the cleanup) and `mem_cfg_cleanup` (after it).
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -59,7 +63,7 @@ use super::{
 use crate::{OptLevel, runtime_package::ensure_runtime_package_has_roots};
 
 /// The version of the sidecar format, raised with each change to it.
-pub const SIDECAR_VERSION: u32 = 9;
+pub const SIDECAR_VERSION: u32 = 10;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SonatinaSidecar {
@@ -106,8 +110,8 @@ pub struct SidecarLowering {
     /// `raw_memory_cleanup`, `fold_fresh`, `keccak_words`, `promote_mallocs`, `unit_erasure` and
     /// `edge_split`, in that order, each listing the functions it changed as it left them, those
     /// of `edge_split` as `source_ir` writes them. Each has at most one step, of its own kind,
-    /// but `mem_cleanup`, whose steps are `dead_slots` and `mem_adce`, as many as the cleanup
-    /// loop's rounds, a step of a round that changed no function left out.
+    /// but `mem_cleanup`, whose steps are `dead_slots`, `mem_adce` and `mem_cfg_cleanup`, each
+    /// round of the cleanup loop taking them in turn, a step that changed no function left out.
     pub pre_machine_steps: SidecarMachineSteps,
 }
 
@@ -470,6 +474,7 @@ impl From<&MachineSteps> for SidecarMachineSteps {
                                 StepKind::MemLegalize => "mem_legalize",
                                 StepKind::DeadSlots => "dead_slots",
                                 StepKind::MemAdce => "mem_adce",
+                                StepKind::MemCfgCleanup => "mem_cfg_cleanup",
                                 StepKind::RawMemoryCleanup => "raw_memory_cleanup",
                                 StepKind::FoldFresh => "fold_fresh",
                                 StepKind::KeccakWords => "keccak_words",

@@ -170,11 +170,15 @@ const MACHINE_ROUND: [&str; 7] = [
 ];
 
 /// The passes of `pre_machine_steps`, in order, with the kinds of the steps each takes: at most one
-/// step of its own kind, but for `mem_cleanup`, whose steps are `dead_slots` and `mem_adce`.
+/// step of its own kind, but for `mem_cleanup`, whose steps are `dead_slots`, `mem_adce` and
+/// `mem_cfg_cleanup`.
 const PRE_PASSES: [(&str, &[&str]); 9] = [
     ("legalize_edge_split", &["legalize_edge_split"]),
     ("mem_legalize", &["mem_legalize"]),
-    ("mem_cleanup", &["dead_slots", "mem_adce"]),
+    (
+        "mem_cleanup",
+        &["dead_slots", "mem_adce", "mem_cfg_cleanup"],
+    ),
     ("raw_memory_cleanup", &["raw_memory_cleanup"]),
     ("fold_fresh", &["fold_fresh"]),
     ("keccak_words", &["keccak_words"]),
@@ -264,7 +268,7 @@ fn checked_sidecars(
             }
         }
         let json: Value = serde_json::from_str(&serde_json::to_string(sidecar).unwrap()).unwrap();
-        assert_eq!(json["version"], 9);
+        assert_eq!(json["version"], 10);
         for section in array(&json["sections"]) {
             let lowering = &section["lowering"];
             let source_ir = lowering["source_ir"].as_str().unwrap();
