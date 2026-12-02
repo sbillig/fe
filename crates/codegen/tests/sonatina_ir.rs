@@ -346,12 +346,16 @@ fn checked_sidecars(
                     array(&pass["removed"]).iter().all(Value::is_string),
                     "{name}"
                 );
+                // A prune has no step and adds no function.
                 assert!(
-                    kinds.is_empty()
-                        || array(&pass["added"])
-                            .iter()
-                            .all(|snap| snap["func"].is_string()),
-                    "{name}"
+                    !kinds.is_empty() || array(&pass["added"]).is_empty(),
+                    "{name}: {kind} adds a function"
+                );
+                assert!(
+                    array(&pass["added"])
+                        .iter()
+                        .all(|snap| snap["func"].is_string()),
+                    "{name}: {kind}"
                 );
                 let steps = array(&pass["steps"]);
                 assert!(steps.len() <= 1 || kinds.len() > 1, "{name}");
@@ -396,21 +400,66 @@ fn checked_sidecars(
                     .iter()
                     .map(|snap| (snap["func"].as_str().unwrap().to_string(), snap))
                     .collect();
+                assert_eq!(
+                    funcs.len(),
+                    array(&steps["lowered"]).len(),
+                    "{name}: {key}: `lowered` lists a function twice"
+                );
                 // Only the record before the machine stage has declarations and passes that
                 // add and drop functions.
                 let empty = Vec::new();
                 let mut decls = steps.get("start_decls");
                 assert_eq!(decls.is_some(), key == "pre_machine_steps", "{name}");
+                assert!(
+                    decls.is_none_or(|decls| decls.as_str().unwrap().starts_with("target = ")),
+                    "{name}"
+                );
                 for pass in array(&steps["passes"]) {
+                    let kind = pass["kind"].as_str().unwrap();
                     assert_eq!(pass.get("decls").is_some(), decls.is_some(), "{name}");
                     if let Some(new) = pass.get("decls").filter(|new| !new.is_null()) {
                         assert_ne!(Some(new), decls, "{name}: declarations listed unchanged");
+                        assert!(
+                            new.as_str().is_some_and(|new| new.starts_with("target = ")),
+                            "{name}: {kind}"
+                        );
                         decls = Some(new);
+                    }
+                    // A pass that reads function behavior lists it for every function of the
+                    // section, none both never and always returning.
+                    if let Some(behavior) = pass.get("func_behavior").filter(|b| !b.is_null()) {
+                        let listed: BTreeSet<_> = array(behavior)
+                            .iter()
+                            .map(|summary| summary["func"].as_str().unwrap())
+                            .collect();
+                        assert!(
+                            funcs.keys().all(|func| listed.contains(func.as_str())),
+                            "{name}: {kind} lists the behavior of too few functions"
+                        );
+                        assert!(
+                            array(behavior)
+                                .iter()
+                                .all(|s| !(s["noreturn"] == true && s["will_return"] == true)),
+                            "{name}: {kind}"
+                        );
                     }
                     for dropped in pass.get("removed").map_or(&empty, array) {
                         assert!(
                             funcs.remove(dropped.as_str().unwrap()).is_some(),
                             "{name}: drops {dropped}"
+                        );
+                    }
+                    for step in array(&pass["steps"]) {
+                        // A step lists each function it changed once, and at least one.
+                        let listed: BTreeSet<_> = array(&step["funcs"])
+                            .iter()
+                            .map(|func| func["out"]["func"].as_str().unwrap())
+                            .collect();
+                        assert!(!listed.is_empty(), "{name}: {kind}: an empty step");
+                        assert_eq!(
+                            listed.len(),
+                            array(&step["funcs"]).len(),
+                            "{name}: {kind}: a step lists a function twice"
                         );
                     }
                     for func in array(&pass["steps"])
@@ -421,6 +470,11 @@ fn checked_sidecars(
                         let input = funcs
                             .insert(out["func"].as_str().unwrap().to_string(), out)
                             .unwrap_or_else(|| panic!("{name}: a new function"));
+                        assert_ne!(
+                            input, out,
+                            "{name}: {kind}: lists {} unchanged",
+                            out["func"]
+                        );
                         // Each inserted phi heads its block of the output, each replaced value
                         // has one, and each term's instructions are of the step input.
                         let gvn = &func["facts"]["gvn"];
@@ -530,6 +584,222 @@ fn sidecar_holds_compiled_ir_and_sections(fixture: Fixture<&str>) {
             .map(|pass| pass.steps.len())
             .sum::<usize>();
         assert!(round_steps > 0, "-O1 records no step of the pass round");
+    });
+}
+
+/// A function a step of `pre_machine_steps` changed: the pass and step it is in and the function's text
+/// before and after.
+struct PreStepChange<'a> {
+    pass: &'a str,
+    step: &'a str,
+    before: &'a str,
+    after: &'a str,
+}
+
+/// Each function each step of `pre_machine_steps` of `lowering` changed, in order.
+fn pre_step_changes(lowering: &Value) -> Vec<PreStepChange<'_>> {
+    let steps = &lowering["pre_machine_steps"];
+    let mut current: BTreeMap<&str, &str> = array(&steps["lowered"])
+        .iter()
+        .map(|snap| {
+            (
+                snap["func"].as_str().unwrap(),
+                snap["text"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    let mut changes = Vec::new();
+    for pass in array(&steps["passes"]) {
+        for dropped in array(&pass["removed"]) {
+            current.remove(dropped.as_str().unwrap());
+        }
+        for step in array(&pass["steps"]) {
+            for func in array(&step["funcs"]) {
+                let (name, after) = (
+                    func["out"]["func"].as_str().unwrap(),
+                    func["out"]["text"].as_str().unwrap(),
+                );
+                changes.push(PreStepChange {
+                    pass: pass["kind"].as_str().unwrap(),
+                    step: step["kind"].as_str().unwrap(),
+                    before: current.insert(name, after).unwrap(),
+                    after,
+                });
+            }
+        }
+        for added in array(&pass["added"]) {
+            current.insert(
+                added["func"].as_str().unwrap(),
+                added["text"].as_str().unwrap(),
+            );
+        }
+    }
+    changes
+}
+
+/// How a step changes a function, from its text before to its text after.
+type Does<'a> = Box<dyn Fn(&str, &str) -> bool + 'a>;
+
+/// Some function that the step `step` of the pass `pass` changed is changed as `does` says.
+fn assert_step_does(
+    changes: &[PreStepChange<'_>],
+    (pass, step): (&str, &str),
+    does: impl Fn(&str, &str) -> bool,
+) {
+    assert!(
+        changes
+            .iter()
+            .any(|c| (c.pass, c.step) == (pass, step) && does(c.before, c.after)),
+        "no function of the step {step} of {pass} is changed as the step does"
+    );
+}
+
+/// The passes before the memory legalization that run at `-O0` have steps, written under the names of the
+/// pass and the step, each of which changes the functions as the pass does. The names of the three
+/// steps of `mem_cleanup` and of `evm_legalize_adce` and its cleanup are told apart by what they remove:
+/// swapping two of them fails here, not only in the order of the passes.
+#[dir_test(dir: "$CARGO_MANIFEST_DIR/tests/fixtures/sonatina_ir_semantic", glob: "sidecar_names_the_passes_before_memory_legalization.fe")]
+fn sidecar_names_the_steps_before_memory_legalization(fixture: Fixture<&str>) {
+    let count = |text: &str, needle: &str| text.matches(needle).count();
+    let blocks = |text: &str| count(text, "\n    block");
+    with_top_mod_for_source(&fixture, |db, top_mod| {
+        let sidecars = checked_sidecars(db, top_mod, OptLevel::O0);
+        let json = serde_json::to_value(&sidecars["Snapshot"]).unwrap();
+        let mut changes = Vec::new();
+        for section in array(&json["sections"]) {
+            let lowering = &section["lowering"];
+            // The passes the optimizing levels run have nothing to do at `-O0`.
+            for pass in array(&lowering["pre_machine_steps"]["passes"]) {
+                if matches!(
+                    pass["kind"].as_str().unwrap(),
+                    "constref_specialize"
+                        | "object_combine"
+                        | "obj_out_param"
+                        | "obj_abi_elide"
+                        | "obj_load_store"
+                        | "prune_funcs"
+                        | "aggregate_cleanup"
+                        | "raw_memory_cleanup"
+                ) {
+                    assert!(
+                        array(&pass["steps"]).is_empty()
+                            && array(&pass["added"]).is_empty()
+                            && array(&pass["removed"]).is_empty()
+                            && pass["decls"].is_null(),
+                        "{}: a pass that `-O0` does not run changes the section",
+                        pass["kind"]
+                    );
+                }
+            }
+            changes.extend(pre_step_changes(lowering));
+        }
+        let steps: Vec<((&str, &str), Does<'_>)> = vec![
+            (
+                ("const_data", "const_data"),
+                Box::new(|b, a| count(b, "const.") > count(a, "const.")),
+            ),
+            (
+                ("obj_byval_abi", "obj_byval_abi"),
+                Box::new(|b, a| count(a, "objref") > count(b, "objref")),
+            ),
+            (
+                ("obj_lower", "obj_lower"),
+                Box::new(|b, a| {
+                    count(b, "obj.") > 0
+                        && count(a, "obj.") == 0
+                        && count(a, "alloca") > count(b, "alloca")
+                }),
+            ),
+            (
+                ("expand_abi", "expand_abi"),
+                Box::new(|b, a| count(a, "agg.make") > count(b, "agg.make")),
+            ),
+            (
+                ("evm_legalize", "evm_legalize"),
+                Box::new(|b, a| count(a, "trunc") < count(b, "trunc")),
+            ),
+            (
+                ("evm_legalize_adce", "evm_legalize_adce"),
+                Box::new(|b, a| count(a, "agg.make") < count(b, "agg.make")),
+            ),
+            (
+                ("evm_legalize_cfg_cleanup", "evm_legalize_cfg_cleanup"),
+                Box::new(|b, a| blocks(a) < blocks(b)),
+            ),
+            (
+                ("mem_cleanup", "dead_slots"),
+                Box::new(|b, a| {
+                    count(a, "alloca") < count(b, "alloca")
+                        && count(a, "agg.make") == count(b, "agg.make")
+                }),
+            ),
+            (
+                ("mem_cleanup", "mem_adce"),
+                Box::new(|b, a| {
+                    count(a, "agg.make") < count(b, "agg.make")
+                        && count(a, "alloca") == count(b, "alloca")
+                }),
+            ),
+            (
+                ("mem_cleanup", "mem_cfg_cleanup"),
+                Box::new(|b, a| {
+                    blocks(a) < blocks(b) && count(a, "agg.make") == count(b, "agg.make")
+                }),
+            ),
+        ];
+        for (kinds, does) in &steps {
+            assert_step_does(&changes, *kinds, does);
+        }
+    });
+}
+
+/// `%return_value` and the functions it calls are only called after a call that never returns, which
+/// the cleanup after the legalization trims, so the prune before the validation drops them: it lists
+/// their names, which the section's IR no longer has, and the cleanup read that the callee never
+/// returns.
+#[dir_test(dir: "$CARGO_MANIFEST_DIR/tests/fixtures/sonatina_ir_semantic", glob: "semantic_never_returning_recv_returns_emit_sonatina_ir.fe")]
+fn sidecar_lists_the_functions_the_prune_before_validation_drops(fixture: Fixture<&str>) {
+    with_top_mod_for_source(&fixture, |db, top_mod| {
+        let sidecars = checked_sidecars(db, top_mod, OptLevel::O0);
+        let json = serde_json::to_value(&sidecars["C"]).unwrap();
+        let runtime = array(&json["sections"])
+            .iter()
+            .find(|section| section["name"] == "runtime")
+            .unwrap();
+        let lowering = &runtime["lowering"];
+        let passes = array(&lowering["pre_machine_steps"]["passes"]);
+        let pass = |kind: &str| passes.iter().find(|pass| pass["kind"] == kind).unwrap();
+        let dropped = array(&pass("post_validate_prune")["removed"]);
+        assert!(!dropped.is_empty(), "the prune drops no function");
+        let source_ir = lowering["source_ir"].as_str().unwrap();
+        for name in dropped {
+            let name = name.as_str().unwrap();
+            assert!(
+                array(&lowering["pre_machine_steps"]["lowered"])
+                    .iter()
+                    .any(|snap| snap["func"] == name),
+                "{name} was not a function of the section"
+            );
+            assert!(
+                !source_ir.contains(&format!("%{name}(")),
+                "{name} is dropped, and still in the section's IR"
+            );
+        }
+        let cleanup = pass("post_evm_legalize_cfg_cleanup");
+        let behavior = array(&cleanup["func_behavior"]);
+        assert!(
+            behavior.iter().any(|summary| summary["noreturn"] == true),
+            "no function never returns"
+        );
+        let changes = pre_step_changes(lowering);
+        assert_step_does(
+            &changes,
+            (
+                "post_evm_legalize_cfg_cleanup",
+                "post_evm_legalize_cfg_cleanup",
+            ),
+            |before, after| after.len() < before.len(),
+        );
     });
 }
 
