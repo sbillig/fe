@@ -13,7 +13,7 @@ use fe_codegen::{
     OptLevel, SonatinaSidecar, emit_module_sonatina_ir, emit_module_sonatina_ir_optimized,
 };
 use hir::hir_def::TopLevelMod;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     path::Path,
@@ -169,6 +169,15 @@ const MACHINE_ROUND: [&str; 7] = [
     "adce",
 ];
 
+/// The passes of `pre_machine_steps`, in order: the last four of the IR pipeline, then the split.
+const PRE_PASSES: [&str; 5] = [
+    "fold_fresh",
+    "keccak_words",
+    "promote_mallocs",
+    "unit_erasure",
+    "edge_split",
+];
+
 fn array(value: &Value) -> &Vec<Value> {
     value.as_array().expect("a JSON array")
 }
@@ -177,7 +186,9 @@ fn array(value: &Value) -> &Vec<Value> {
 /// a function or global of its section's IR, and each function's symbol is where its code starts.
 /// In the JSON of each sidecar, the machine steps of each section compose to its `machine_ir`,
 /// every `alloca` and `evm_malloc` of a function's source IR has its placement, and at `-O0`
-/// no pass of the pass round runs and no function restores the free pointer.
+/// no pass of the pass round runs and no function restores the free pointer. The passes of
+/// `pre_machine_steps` are `PRE_PASSES`, each with no behavior, at most one step of its kind and
+/// no facts, and `machine_steps` has no pass or step of the first four.
 fn checked_sidecars(
     db: &DriverDataBase,
     top_mod: TopLevelMod<'_>,
@@ -280,21 +291,48 @@ fn checked_sidecars(
                 );
             }
             // The last passes of the IR pipeline and the split before machine lowering.
-            let pre: Vec<_> = array(&lowering["pre_machine_steps"]["passes"])
-                .iter()
-                .map(|pass| pass["kind"].as_str().unwrap())
-                .collect();
+            let pre = array(&lowering["pre_machine_steps"]["passes"]);
             assert_eq!(
-                pre,
-                [
-                    "fold_fresh",
-                    "keccak_words",
-                    "promote_mallocs",
-                    "unit_erasure",
-                    "edge_split"
-                ],
+                pre.iter()
+                    .map(|pass| pass["kind"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                PRE_PASSES,
                 "{name}"
             );
+            for pass in pre {
+                assert!(pass["func_behavior"].is_null(), "{name}");
+                let steps = array(&pass["steps"]);
+                assert!(steps.len() <= 1, "{name}");
+                for step in steps {
+                    assert_eq!(step["kind"], pass["kind"], "{name}");
+                    for func in array(&step["funcs"]) {
+                        assert_eq!(
+                            func["facts"],
+                            json!({
+                                "known_bits": [],
+                                "demanded_bits": null,
+                                "sccp": null,
+                                "finite_loops": [],
+                                "gvn": null,
+                                "ranges": null
+                            }),
+                            "{name}"
+                        );
+                    }
+                }
+            }
+            for pass in array(&lowering["machine_steps"]["passes"]) {
+                assert!(
+                    !PRE_PASSES[..4].contains(&pass["kind"].as_str().unwrap()),
+                    "{name}"
+                );
+                for step in array(&pass["steps"]) {
+                    assert!(
+                        !PRE_PASSES[..4].contains(&step["kind"].as_str().unwrap()),
+                        "{name}"
+                    );
+                }
+            }
             for (key, ir) in [
                 ("machine_steps", "machine_ir"),
                 ("pre_machine_steps", "source_ir"),
