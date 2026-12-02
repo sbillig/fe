@@ -169,13 +169,18 @@ const MACHINE_ROUND: [&str; 7] = [
     "adce",
 ];
 
-/// The passes of `pre_machine_steps`, in order: the last four of the IR pipeline, then the split.
-const PRE_PASSES: [&str; 5] = [
-    "fold_fresh",
-    "keccak_words",
-    "promote_mallocs",
-    "unit_erasure",
-    "edge_split",
+/// The passes of `pre_machine_steps`, in order, with the kinds of the steps each takes: at most one
+/// step of its own kind, but for `mem_cleanup`, whose steps are `dead_slots` and `mem_adce`.
+const PRE_PASSES: [(&str, &[&str]); 9] = [
+    ("legalize_edge_split", &["legalize_edge_split"]),
+    ("mem_legalize", &["mem_legalize"]),
+    ("mem_cleanup", &["dead_slots", "mem_adce"]),
+    ("raw_memory_cleanup", &["raw_memory_cleanup"]),
+    ("fold_fresh", &["fold_fresh"]),
+    ("keccak_words", &["keccak_words"]),
+    ("promote_mallocs", &["promote_mallocs"]),
+    ("unit_erasure", &["unit_erasure"]),
+    ("edge_split", &["edge_split"]),
 ];
 
 fn array(value: &Value) -> &Vec<Value> {
@@ -187,8 +192,8 @@ fn array(value: &Value) -> &Vec<Value> {
 /// In the JSON of each sidecar, the machine steps of each section compose to its `machine_ir`,
 /// every `alloca` and `evm_malloc` of a function's source IR has its placement, and at `-O0`
 /// no pass of the pass round runs and no function restores the free pointer. The passes of
-/// `pre_machine_steps` are `PRE_PASSES`, each with no behavior, at most one step of its kind and
-/// no facts, and `machine_steps` has no pass or step of the first four.
+/// `pre_machine_steps` are `PRE_PASSES`, each with no behavior, steps of the kinds it takes and no
+/// facts, and `machine_steps` has no pass or step of them but `edge_split`.
 fn checked_sidecars(
     db: &DriverDataBase,
     top_mod: TopLevelMod<'_>,
@@ -259,7 +264,7 @@ fn checked_sidecars(
             }
         }
         let json: Value = serde_json::from_str(&serde_json::to_string(sidecar).unwrap()).unwrap();
-        assert_eq!(json["version"], 8);
+        assert_eq!(json["version"], 9);
         for section in array(&json["sections"]) {
             let lowering = &section["lowering"];
             let source_ir = lowering["source_ir"].as_str().unwrap();
@@ -290,21 +295,22 @@ fn checked_sidecars(
                     "{name}: {fname} restores the free pointer at -O0"
                 );
             }
-            // The last passes of the IR pipeline and the split before machine lowering.
+            // The memory legalization, the last passes of the IR pipeline and the split before
+            // machine lowering.
             let pre = array(&lowering["pre_machine_steps"]["passes"]);
             assert_eq!(
                 pre.iter()
                     .map(|pass| pass["kind"].as_str().unwrap())
                     .collect::<Vec<_>>(),
-                PRE_PASSES,
+                PRE_PASSES.map(|(pass, _)| pass),
                 "{name}"
             );
-            for pass in pre {
+            for (pass, (_, kinds)) in pre.iter().zip(PRE_PASSES) {
                 assert!(pass["func_behavior"].is_null(), "{name}");
                 let steps = array(&pass["steps"]);
-                assert!(steps.len() <= 1, "{name}");
+                assert!(steps.len() <= 1 || kinds.len() > 1, "{name}");
                 for step in steps {
-                    assert_eq!(step["kind"], pass["kind"], "{name}");
+                    assert!(kinds.contains(&step["kind"].as_str().unwrap()), "{name}");
                     for func in array(&step["funcs"]) {
                         assert_eq!(
                             func["facts"],
@@ -321,14 +327,14 @@ fn checked_sidecars(
                     }
                 }
             }
+            let only_pre = &PRE_PASSES[..8];
             for pass in array(&lowering["machine_steps"]["passes"]) {
-                assert!(
-                    !PRE_PASSES[..4].contains(&pass["kind"].as_str().unwrap()),
-                    "{name}"
-                );
+                let kind = pass["kind"].as_str().unwrap();
+                assert!(!only_pre.iter().any(|(pass, _)| *pass == kind), "{name}");
                 for step in array(&pass["steps"]) {
+                    let kind = step["kind"].as_str().unwrap();
                     assert!(
-                        !PRE_PASSES[..4].contains(&step["kind"].as_str().unwrap()),
+                        !only_pre.iter().any(|(_, kinds)| kinds.contains(&kind)),
                         "{name}"
                     );
                 }

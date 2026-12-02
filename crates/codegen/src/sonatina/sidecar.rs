@@ -25,6 +25,11 @@
 //! Version 8 records four more passes in it, before the split: the IR pipeline's last passes
 //! `fold_fresh`, `keccak_words`, `promote_mallocs` and `unit_erasure`, and `lowered` is the
 //! module just before `fold_fresh`.
+//!
+//! Version 9 records the memory legalization and the cleanup after it in front of those, as four
+//! passes: `legalize_edge_split`, `mem_legalize`, `mem_cleanup` (steps of kinds `dead_slots` and
+//! `mem_adce`) and `raw_memory_cleanup`, and `lowered` is the module just before the memory
+//! legalization.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -54,7 +59,7 @@ use super::{
 use crate::{OptLevel, runtime_package::ensure_runtime_package_has_roots};
 
 /// The version of the sidecar format, raised with each change to it.
-pub const SIDECAR_VERSION: u32 = 8;
+pub const SIDECAR_VERSION: u32 = 9;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SonatinaSidecar {
@@ -95,11 +100,14 @@ pub struct SidecarLowering {
     pub redirects: Vec<SidecarRedirect>,
     /// How the machine stage turned the machine IR lowering built into `machine_ir`.
     pub machine_steps: SidecarMachineSteps,
-    /// The last passes of the IR pipeline and the critical-edge split before machine lowering:
-    /// `lowered` is each function just before `fold_fresh`, and its passes are always
-    /// `fold_fresh`, `keccak_words`, `promote_mallocs`, `unit_erasure` and `edge_split`, in that
-    /// order, each listing the functions it changed as it left them, those of `edge_split` as
-    /// `source_ir` writes them.
+    /// The memory legalization, the last passes of the IR pipeline and the critical-edge split
+    /// before machine lowering: `lowered` is each function just before the memory legalization,
+    /// and its passes are always `legalize_edge_split`, `mem_legalize`, `mem_cleanup`,
+    /// `raw_memory_cleanup`, `fold_fresh`, `keccak_words`, `promote_mallocs`, `unit_erasure` and
+    /// `edge_split`, in that order, each listing the functions it changed as it left them, those
+    /// of `edge_split` as `source_ir` writes them. Each has at most one step, of its own kind,
+    /// but `mem_cleanup`, whose steps are `dead_slots` and `mem_adce`, as many as the cleanup
+    /// loop's rounds, a step of a round that changed no function left out.
     pub pre_machine_steps: SidecarMachineSteps,
 }
 
@@ -418,6 +426,10 @@ impl From<&MachineSteps> for SidecarMachineSteps {
                         MachinePassKind::LowerSwitches => "lower_switches",
                         MachinePassKind::BranchConditions => "branch_conditions",
                         MachinePassKind::CoalesceCopies => "coalesce_copies",
+                        MachinePassKind::LegalizeEdgeSplit => "legalize_edge_split",
+                        MachinePassKind::MemLegalize => "mem_legalize",
+                        MachinePassKind::MemCleanup => "mem_cleanup",
+                        MachinePassKind::RawMemoryCleanup => "raw_memory_cleanup",
                         MachinePassKind::FoldFresh => "fold_fresh",
                         MachinePassKind::KeccakWords => "keccak_words",
                         MachinePassKind::PromoteMallocs => "promote_mallocs",
@@ -454,6 +466,11 @@ impl From<&MachineSteps> for SidecarMachineSteps {
                                 StepKind::LowerSwitches => "lower_switches",
                                 StepKind::BranchConditions => "branch_conditions",
                                 StepKind::CoalesceCopies => "coalesce_copies",
+                                StepKind::LegalizeEdgeSplit => "legalize_edge_split",
+                                StepKind::MemLegalize => "mem_legalize",
+                                StepKind::DeadSlots => "dead_slots",
+                                StepKind::MemAdce => "mem_adce",
+                                StepKind::RawMemoryCleanup => "raw_memory_cleanup",
                                 StepKind::FoldFresh => "fold_fresh",
                                 StepKind::KeccakWords => "keccak_words",
                                 StepKind::PromoteMallocs => "promote_mallocs",
