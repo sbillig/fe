@@ -248,7 +248,7 @@ fn checked_sidecars(
             }
         }
         let json: Value = serde_json::from_str(&serde_json::to_string(sidecar).unwrap()).unwrap();
-        assert_eq!(json["version"], 7);
+        assert_eq!(json["version"], 8);
         for section in array(&json["sections"]) {
             let lowering = &section["lowering"];
             let source_ir = lowering["source_ir"].as_str().unwrap();
@@ -279,11 +279,21 @@ fn checked_sidecars(
                     "{name}: {fname} restores the free pointer at -O0"
                 );
             }
-            // The split before machine lowering is one `edge_split` pass.
-            let pre = array(&lowering["pre_machine_steps"]["passes"]);
-            assert!(
-                pre.len() == 1 && pre[0]["kind"] == "edge_split",
-                "{name}: {pre:?}"
+            // The last passes of the IR pipeline and the split before machine lowering.
+            let pre: Vec<_> = array(&lowering["pre_machine_steps"]["passes"])
+                .iter()
+                .map(|pass| pass["kind"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                pre,
+                [
+                    "fold_fresh",
+                    "keccak_words",
+                    "promote_mallocs",
+                    "unit_erasure",
+                    "edge_split"
+                ],
+                "{name}"
             );
             for (key, ir) in [
                 ("machine_steps", "machine_ir"),

@@ -21,6 +21,10 @@
 //!
 //! Version 7 adds each section's `pre_machine_steps`: the critical-edge split that makes
 //! `source_ir` from the module the IR pipeline left.
+//!
+//! Version 8 records four more passes in it, before the split: the IR pipeline's last passes
+//! `fold_fresh`, `keccak_words`, `promote_mallocs` and `unit_erasure`, and `lowered` is the
+//! module just before `fold_fresh`.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -50,7 +54,7 @@ use super::{
 use crate::{OptLevel, runtime_package::ensure_runtime_package_has_roots};
 
 /// The version of the sidecar format, raised with each change to it.
-pub const SIDECAR_VERSION: u32 = 7;
+pub const SIDECAR_VERSION: u32 = 8;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SonatinaSidecar {
@@ -91,9 +95,11 @@ pub struct SidecarLowering {
     pub redirects: Vec<SidecarRedirect>,
     /// How the machine stage turned the machine IR lowering built into `machine_ir`.
     pub machine_steps: SidecarMachineSteps,
-    /// The critical-edge split before machine lowering: `lowered` is each function as the IR
-    /// pipeline left it, and its one `edge_split` pass lists the functions the split changed,
-    /// as `source_ir` writes them.
+    /// The last passes of the IR pipeline and the critical-edge split before machine lowering:
+    /// `lowered` is each function just before `fold_fresh`, and its passes are always
+    /// `fold_fresh`, `keccak_words`, `promote_mallocs`, `unit_erasure` and `edge_split`, in that
+    /// order, each listing the functions it changed as it left them, those of `edge_split` as
+    /// `source_ir` writes them.
     pub pre_machine_steps: SidecarMachineSteps,
 }
 
@@ -412,6 +418,10 @@ impl From<&MachineSteps> for SidecarMachineSteps {
                         MachinePassKind::LowerSwitches => "lower_switches",
                         MachinePassKind::BranchConditions => "branch_conditions",
                         MachinePassKind::CoalesceCopies => "coalesce_copies",
+                        MachinePassKind::FoldFresh => "fold_fresh",
+                        MachinePassKind::KeccakWords => "keccak_words",
+                        MachinePassKind::PromoteMallocs => "promote_mallocs",
+                        MachinePassKind::UnitErasure => "unit_erasure",
                         MachinePassKind::EdgeSplit => "edge_split",
                     },
                     func_behavior: pass.func_behavior.as_ref().map(|summaries| {
@@ -444,6 +454,10 @@ impl From<&MachineSteps> for SidecarMachineSteps {
                                 StepKind::LowerSwitches => "lower_switches",
                                 StepKind::BranchConditions => "branch_conditions",
                                 StepKind::CoalesceCopies => "coalesce_copies",
+                                StepKind::FoldFresh => "fold_fresh",
+                                StepKind::KeccakWords => "keccak_words",
+                                StepKind::PromoteMallocs => "promote_mallocs",
+                                StepKind::UnitErasure => "unit_erasure",
                                 StepKind::EdgeSplit => "edge_split",
                             },
                             funcs: step
