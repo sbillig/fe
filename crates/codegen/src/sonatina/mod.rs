@@ -363,12 +363,20 @@ fn compile_runtime_objects(
     Ok(artifacts)
 }
 
-/// A compiled module's objects, the trace facts of its optimized IR, and that IR's text when
-/// asked for.
+/// The text of a module before and after the optimizer.
+pub(super) struct ModuleTexts {
+    /// The module as Fe hands it to Sonatina, before the optimizer runs.
+    pub(super) unoptimized: String,
+    /// The module the backend compiles, after optimization.
+    pub(super) optimized: String,
+}
+
+/// A compiled module's objects, the trace facts of its optimized IR, and the text of the module
+/// before and after the optimizer when asked for.
 type CompiledModule = (
     Vec<ObjectArtifact>,
     Vec<trace_facts::TraceFact>,
-    Option<String>,
+    Option<ModuleTexts>,
 );
 
 fn compile_runtime_objects_with_postopt_trace(
@@ -378,6 +386,8 @@ fn compile_runtime_objects_with_postopt_trace(
     postopt_trace_owner: Option<&str>,
     capture_ir: bool,
 ) -> Result<CompiledModule, LowerError> {
+    // The module as it is handed over, which the writer reads and `optimize()` is the first to change.
+    let unoptimized = capture_ir.then(|| ModuleWriter::new(&module).dump_string());
     let mut compile =
         evm_compile(module, opt_level, emit_observability).with_lowering_record(capture_ir);
     debug_ensure_module_sonatina_ir_valid(compile.optimize())?;
@@ -394,11 +404,14 @@ fn compile_runtime_objects_with_postopt_trace(
         Vec::new()
     };
     // The module the backend compiles is the optimized one, unchanged.
-    let post_opt = capture_ir.then(|| ModuleWriter::new(compile.optimize()).dump_string());
+    let texts = unoptimized.map(|unoptimized| ModuleTexts {
+        unoptimized,
+        optimized: ModuleWriter::new(compile.optimize()).dump_string(),
+    });
     let artifacts = compile
         .compile()
         .map_err(|errors| object_compile_error(&errors))?;
-    Ok((artifacts, postopt_trace_facts, post_opt))
+    Ok((artifacts, postopt_trace_facts, texts))
 }
 
 fn stamp_postopt_instruction_provenance(owner_key: &str, compile: &mut EvmCompile) {
@@ -1787,7 +1800,7 @@ fn compile_lowered_object(
         mut trace,
     } = lowered;
     let owner = trace.as_ref().map(|(owner, _)| owner.as_str());
-    let (artifacts, postopt, post_opt) = compile_runtime_objects_with_postopt_trace(
+    let (artifacts, postopt, texts) = compile_runtime_objects_with_postopt_trace(
         module,
         opt_level,
         emit_observability,
@@ -1801,8 +1814,8 @@ fn compile_lowered_object(
         .into_iter()
         .find(|artifact| artifact.object.0.as_str() == name)
         .ok_or_else(|| LowerError::Internal(format!("compiled object `{name}` not found")))?;
-    let sidecar = post_opt
-        .map(|ir| SonatinaSidecar::new(ir, &name, &artifact))
+    let sidecar = texts
+        .map(|texts| SonatinaSidecar::new(texts, &name, &artifact))
         .transpose()?;
     Ok((artifact, trace, sidecar))
 }

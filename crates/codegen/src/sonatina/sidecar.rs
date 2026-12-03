@@ -39,6 +39,9 @@
 //! functions to the memory legalization in front of those, and `lowered` is each function just
 //! after the selection, with the declarations of the module, `start_decls`; a pass may change the
 //! declarations (`decls`), and add (`added`) or drop (`removed`) functions.
+//!
+//! Version 12 adds `ir_unoptimized`, the module as Fe hands it to Sonatina, dumped before the
+//! optimizer runs; `ir` stays the module the backend compiles.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -62,13 +65,13 @@ use sonatina_codegen::{
 use sonatina_ir::{BlockId, Immediate};
 
 use super::{
-    IsolatedObjectCompiler, LowerError, select_ingot_runtime_packages,
+    IsolatedObjectCompiler, LowerError, ModuleTexts, select_ingot_runtime_packages,
     select_runtime_package_contract,
 };
 use crate::{OptLevel, runtime_package::ensure_runtime_package_has_roots};
 
 /// The version of the sidecar format, raised with each change to it.
-pub const SIDECAR_VERSION: u32 = 11;
+pub const SIDECAR_VERSION: u32 = 12;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SonatinaSidecar {
@@ -76,6 +79,8 @@ pub struct SonatinaSidecar {
     pub object: String,
     /// The module the backend compiled, after optimization, in Sonatina's text format.
     pub ir: String,
+    /// The module as Fe hands it to Sonatina, before the optimizer runs, in the same format.
+    pub ir_unoptimized: String,
     pub sections: Vec<SidecarSection>,
 }
 
@@ -995,9 +1000,10 @@ pub struct SidecarSymbol {
 }
 
 impl SonatinaSidecar {
-    /// The sidecar of `object`, compiled to `artifact` from the module whose text is `ir`.
+    /// The sidecar of `object`, compiled to `artifact` from the module whose texts, before and
+    /// after the optimizer, are `texts`.
     pub(super) fn new(
-        ir: String,
+        texts: ModuleTexts,
         object: &str,
         artifact: &ObjectArtifact,
     ) -> Result<Self, LowerError> {
@@ -1040,7 +1046,8 @@ impl SonatinaSidecar {
         Ok(Self {
             version: SIDECAR_VERSION,
             object: object.to_string(),
-            ir,
+            ir: texts.optimized,
+            ir_unoptimized: texts.unoptimized,
             sections,
         })
     }

@@ -235,6 +235,10 @@ fn checked_sidecars(
     );
     for (name, sidecar) in &sidecars {
         assert_eq!(sidecar.ir, ir, "{name}, {level:?}");
+        assert!(
+            sidecar.ir_unoptimized.starts_with("target = "),
+            "{name}, {level:?}"
+        );
         let section = |section: &str| {
             sidecar
                 .sections
@@ -288,7 +292,7 @@ fn checked_sidecars(
             }
         }
         let json: Value = serde_json::from_str(&serde_json::to_string(sidecar).unwrap()).unwrap();
-        assert_eq!(json["version"], 11);
+        assert_eq!(json["version"], 12);
         for section in array(&json["sections"]) {
             let lowering = &section["lowering"];
             let source_ir = lowering["source_ir"].as_str().unwrap();
@@ -800,6 +804,28 @@ fn sidecar_lists_the_functions_the_prune_before_validation_drops(fixture: Fixtur
             ),
             |before, after| after.len() < before.len(),
         );
+    });
+}
+
+/// `ir_unoptimized` is the module as Fe hands it to Sonatina, and `ir` the module the backend compiles:
+/// at `-O0` the optimizer changes nothing of this contract, and at `-O1` and `-Os` it inlines most of
+/// its functions away.
+#[dir_test(dir: "$CARGO_MANIFEST_DIR/tests/fixtures/sonatina_ir_semantic", glob: "sidecar_names_the_passes_before_memory_legalization.fe")]
+fn sidecar_keeps_the_module_before_the_optimizer(fixture: Fixture<&str>) {
+    let functions = |ir: &str| ir.lines().filter(|line| line.starts_with("func ")).count();
+    with_top_mod_for_source(&fixture, |db, top_mod| {
+        let sidecars = checked_sidecars(db, top_mod, OptLevel::O0);
+        let sidecar = &sidecars["Snapshot"];
+        assert_eq!(sidecar.ir_unoptimized, sidecar.ir);
+        for level in [OptLevel::O1, OptLevel::Os] {
+            let sidecars = checked_sidecars(db, top_mod, level);
+            let sidecar = &sidecars["Snapshot"];
+            assert_ne!(sidecar.ir_unoptimized, sidecar.ir, "{level:?}");
+            assert!(
+                functions(&sidecar.ir) < functions(&sidecar.ir_unoptimized),
+                "{level:?}: the optimizer leaves no function fewer"
+            );
+        }
     });
 }
 
