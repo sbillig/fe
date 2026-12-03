@@ -334,12 +334,12 @@ fn checked_sidecars(
                 "{name}"
             );
             for (pass, (kind, kinds)) in pre.iter().zip(PRE_PASSES) {
+                // The cleanups read function behavior where they run; only `-O0` runs the one after
+                // the legalization.
                 assert_eq!(
                     pass["func_behavior"].is_null(),
-                    !matches!(
-                        kind,
-                        "evm_legalize_cfg_cleanup" | "post_evm_legalize_cfg_cleanup"
-                    ),
+                    !(matches!(kind, "evm_legalize_cfg_cleanup" | "mem_cleanup")
+                        || (kind == "post_evm_legalize_cfg_cleanup" && level == OptLevel::O0)),
                     "{name}: {kind}"
                 );
                 assert!(
@@ -362,13 +362,24 @@ fn checked_sidecars(
                     "{name}: {kind}"
                 );
                 let steps = array(&pass["steps"]);
-                assert!(steps.len() <= 1 || kinds.len() > 1, "{name}");
+                // The dead code eliminations take a step for each of their rounds.
+                let rounds = matches!(kind, "mem_cleanup" | "evm_legalize_adce");
+                assert!(steps.len() <= 1 || rounds, "{name}");
                 assert!(!kinds.is_empty() || steps.is_empty(), "{name}");
                 for step in steps {
                     assert!(kinds.contains(&step["kind"].as_str().unwrap()), "{name}");
+                    // Only a dead code elimination has facts, the loops it proves finite.
+                    let dead_code = matches!(
+                        step["kind"].as_str().unwrap(),
+                        "mem_adce" | "evm_legalize_adce"
+                    );
                     for func in array(&step["funcs"]) {
+                        let mut facts = func["facts"].clone();
+                        let finite_loops = facts["finite_loops"].take();
+                        assert!(dead_code || finite_loops == json!([]), "{name}");
+                        facts["finite_loops"] = json!([]);
                         assert_eq!(
-                            func["facts"],
+                            facts,
                             json!({
                                 "known_bits": [],
                                 "demanded_bits": null,
