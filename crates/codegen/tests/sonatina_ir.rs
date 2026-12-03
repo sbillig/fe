@@ -169,41 +169,194 @@ const MACHINE_ROUND: [&str; 7] = [
     "adce",
 ];
 
-/// The passes of `pre_machine_steps`, in order, with the kinds of the steps each takes: at most one
-/// step of its own kind, but for `mem_cleanup`, whose steps are `dead_slots`, `mem_adce` and
-/// `mem_cfg_cleanup`, and none for the two prunes.
-const PRE_PASSES: [(&str, &[&str]); 25] = [
-    ("constref_specialize", &["constref_specialize"]),
-    ("const_data", &["const_data"]),
-    ("object_combine", &["object_combine"]),
-    ("obj_out_param", &["obj_out_param"]),
-    ("obj_byval_abi", &["obj_byval_abi"]),
-    ("obj_abi_elide", &["obj_abi_elide"]),
-    ("obj_load_store", &["obj_load_store"]),
-    ("obj_lower", &["obj_lower"]),
-    ("expand_abi", &["expand_abi"]),
-    ("prune_funcs", &[]),
-    ("evm_legalize", &["evm_legalize"]),
-    ("evm_legalize_adce", &["evm_legalize_adce"]),
-    ("evm_legalize_cfg_cleanup", &["evm_legalize_cfg_cleanup"]),
+/// When a pass of `pre_machine_steps` runs: one that does not is in the record all the same, without a
+/// step, an added or a dropped function, or function behavior.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum When {
+    Always,
+    /// At the levels that clean up, which `-O0` does not.
+    Cleaning,
+    /// At `-O0` alone.
+    Unoptimized,
+    /// Where the specialization of constant references cloned a function.
+    Specialized,
+    /// Where the elimination of return lanes removed some.
+    RetsRemoved,
+    /// Where the reuse of terminal word buffers changed a function.
+    PayloadsReused,
+}
+use When::{Always, Cleaning, PayloadsReused, RetsRemoved, Specialized, Unoptimized};
+
+/// The passes of `pre_machine_steps`, in order, with the kinds of the steps each takes and when it runs:
+/// the passes of the rounds of the cleanups take the steps of the passes they are, `mem_cleanup` and
+/// `dead_alloca_trees` a `dead_slots`, a `mem_adce` and a `mem_cfg_cleanup` for each of their rounds, and
+/// the two prunes none.
+const PRE_PASSES: [(&str, &[&str], When); 71] = [
+    ("constref_specialize", &["constref_specialize"], Cleaning),
+    ("dead_arg_elim", &["dead_arg_elim"], Specialized),
+    ("prune_funcs", &[], Specialized),
+    (
+        "sccp",
+        &["cfg_cleanup", "sccp_prune", "sccp_fold", "adce"],
+        Specialized,
+    ),
+    ("cfg_cleanup", &["cfg_cleanup"], Specialized),
+    ("prune_funcs", &[], Specialized),
+    ("const_data", &["const_data"], Always),
+    ("object_combine", &["object_combine"], Always),
+    ("obj_out_param", &["obj_out_param"], Always),
+    ("obj_byval_abi", &["obj_byval_abi"], Always),
+    ("obj_abi_elide", &["obj_abi_elide"], Always),
+    ("obj_load_store", &["obj_load_store"], Always),
+    ("obj_lower", &["obj_lower"], Always),
+    ("expand_abi", &["expand_abi"], Always),
+    ("prune_funcs", &[], Always),
+    ("evm_legalize", &["evm_legalize"], Always),
+    ("evm_legalize_adce", &["evm_legalize_adce"], Always),
+    (
+        "evm_legalize_cfg_cleanup",
+        &["evm_legalize_cfg_cleanup"],
+        Always,
+    ),
     (
         "post_evm_legalize_cfg_cleanup",
         &["post_evm_legalize_cfg_cleanup"],
+        Unoptimized,
     ),
-    ("aggregate_cleanup", &["aggregate_cleanup"]),
-    ("post_validate_prune", &[]),
-    ("legalize_edge_split", &["legalize_edge_split"]),
-    ("mem_legalize", &["mem_legalize"]),
+    ("cfg_cleanup", &["cfg_cleanup"], Cleaning),
+    ("aggregate_combine", &["aggregate_combine"], Cleaning),
+    ("aggregate_scalarize", &["aggregate_scalarize"], Cleaning),
+    ("cfg_cleanup", &["cfg_cleanup"], Cleaning),
+    ("scalar_canonicalize", &["scalar_canonicalize"], Cleaning),
+    ("known_bits_simplify", &["known_bits_simplify"], Cleaning),
+    (
+        "sccp",
+        &["cfg_cleanup", "sccp_prune", "sccp_fold", "adce"],
+        Cleaning,
+    ),
+    ("cfg_cleanup", &["cfg_cleanup"], Cleaning),
+    ("uniform_const_arg", &["uniform_const_arg"], Cleaning),
+    ("dead_arg_elim", &["dead_arg_elim"], Cleaning),
+    ("forwarded_ret_elim", &["forwarded_ret_elim"], Cleaning),
+    ("dead_ret_elim", &["dead_ret_elim"], Cleaning),
+    ("dead_arg_elim", &["dead_arg_elim"], RetsRemoved),
+    ("cfg_cleanup", &["cfg_cleanup"], Cleaning),
+    ("branch_canonicalize", &["branch_canonicalize"], Cleaning),
+    ("load_store", &["load_store"], Cleaning),
+    ("scalar_canonicalize", &["scalar_canonicalize"], Cleaning),
+    ("known_bits_simplify", &["known_bits_simplify"], Cleaning),
+    (
+        "sccp",
+        &["cfg_cleanup", "sccp_prune", "sccp_fold", "adce"],
+        Cleaning,
+    ),
+    ("branch_canonicalize", &["branch_canonicalize"], Cleaning),
+    ("cfg_cleanup", &["cfg_cleanup"], Cleaning),
+    ("post_validate_prune", &[], Always),
+    ("legalize_edge_split", &["legalize_edge_split"], Always),
+    ("mem_legalize", &["mem_legalize"], Always),
     (
         "mem_cleanup",
         &["dead_slots", "mem_adce", "mem_cfg_cleanup"],
+        Always,
     ),
-    ("raw_memory_cleanup", &["raw_memory_cleanup"]),
-    ("fold_fresh", &["fold_fresh"]),
-    ("keccak_words", &["keccak_words"]),
-    ("promote_mallocs", &["promote_mallocs"]),
-    ("unit_erasure", &["unit_erasure"]),
-    ("edge_split", &["edge_split"]),
+    ("cfg_cleanup", &["cfg_cleanup"], Cleaning),
+    ("branch_canonicalize", &["branch_canonicalize"], Cleaning),
+    ("scalar_canonicalize", &["scalar_canonicalize"], Cleaning),
+    ("gvn", &["gvn_prune", "gvn_rewrite"], Cleaning),
+    ("licm", &["licm", "cfg_cleanup"], Cleaning),
+    ("cfg_cleanup", &["cfg_cleanup"], Cleaning),
+    ("branch_canonicalize", &["branch_canonicalize"], Cleaning),
+    ("load_store", &["load_store"], Cleaning),
+    ("checked_arith_elim", &["checked_arith_elim"], Cleaning),
+    ("merge_index_checks", &["merge_index_checks"], Cleaning),
+    (
+        "range_branch_simplify",
+        &["range_branch_simplify"],
+        Cleaning,
+    ),
+    (
+        "sccp",
+        &["cfg_cleanup", "sccp_prune", "sccp_fold", "adce"],
+        Cleaning,
+    ),
+    ("loop_strength_reduce", &["loop_strength_reduce"], Cleaning),
+    ("scalar_canonicalize", &["scalar_canonicalize"], Cleaning),
+    ("load_store", &["load_store"], Cleaning),
+    (
+        "sccp",
+        &["cfg_cleanup", "sccp_prune", "sccp_fold", "adce"],
+        Cleaning,
+    ),
+    ("branch_canonicalize", &["branch_canonicalize"], Cleaning),
+    ("cfg_cleanup", &["cfg_cleanup"], Cleaning),
+    (
+        "dead_alloca_trees",
+        &["dead_slots", "mem_adce", "mem_cfg_cleanup"],
+        Cleaning,
+    ),
+    (
+        "reuse_terminal_word_buffers",
+        &["reuse_terminal_word_buffers"],
+        Cleaning,
+    ),
+    (
+        "sccp",
+        &["cfg_cleanup", "sccp_prune", "sccp_fold", "adce"],
+        PayloadsReused,
+    ),
+    ("load_store", &["load_store"], PayloadsReused),
+    ("fold_fresh", &["fold_fresh"], Always),
+    ("keccak_words", &["keccak_words"], Always),
+    ("promote_mallocs", &["promote_mallocs"], Always),
+    ("unit_erasure", &["unit_erasure"], Always),
+    ("edge_split", &["edge_split"], Always),
+];
+
+/// The passes that read the function behavior of the module.
+const READS_BEHAVIOR: [&str; 12] = [
+    "cfg_cleanup",
+    "scalar_canonicalize",
+    "sccp",
+    "gvn",
+    "adce",
+    "evm_legalize_cfg_cleanup",
+    "post_evm_legalize_cfg_cleanup",
+    "mem_cleanup",
+    "dead_alloca_trees",
+    "dead_arg_elim",
+    "licm",
+    "load_store",
+];
+
+/// The passes and the steps of `machine_steps`.
+const MACHINE_PASSES: [&str; 11] = [
+    "cfg_cleanup",
+    "branch_canonicalize",
+    "scalar_canonicalize",
+    "known_bits_simplify",
+    "sccp",
+    "gvn",
+    "adce",
+    "lower_switches",
+    "branch_conditions",
+    "coalesce_copies",
+    "edge_split",
+];
+const MACHINE_STEPS: [&str; 13] = [
+    "cfg_cleanup",
+    "branch_canonicalize",
+    "scalar_canonicalize",
+    "known_bits_simplify",
+    "sccp_prune",
+    "sccp_fold",
+    "adce",
+    "gvn_prune",
+    "gvn_rewrite",
+    "lower_switches",
+    "branch_conditions",
+    "coalesce_copies",
+    "edge_split",
 ];
 
 fn array(value: &Value) -> &Vec<Value> {
@@ -215,9 +368,9 @@ fn array(value: &Value) -> &Vec<Value> {
 /// In the JSON of each sidecar, the machine steps of each section compose to its `machine_ir`,
 /// every `alloca` and `evm_malloc` of a function's source IR has its placement, and at `-O0`
 /// no pass of the pass round runs and no function restores the free pointer. The passes of
-/// `pre_machine_steps` are `PRE_PASSES`, each with steps of the kinds it takes, no facts, and no
-/// behavior but for the two cleanups after the EVM legalization, and `machine_steps` has no pass or
-/// step of them but `edge_split`.
+/// `pre_machine_steps` are `PRE_PASSES`, each with steps of the kinds it takes, the facts of the
+/// kinds that have them, and the behavior of the module it reads where it runs, and
+/// `machine_steps` has no pass or step of them but `edge_split` and those of the machine kinds.
 fn checked_sidecars(
     db: &DriverDataBase,
     top_mod: TopLevelMod<'_>,
@@ -330,17 +483,41 @@ fn checked_sidecars(
                 pre.iter()
                     .map(|pass| pass["kind"].as_str().unwrap())
                     .collect::<Vec<_>>(),
-                PRE_PASSES.map(|(pass, _)| pass),
+                PRE_PASSES.map(|(pass, ..)| pass),
                 "{name}"
             );
-            for (pass, (kind, kinds)) in pre.iter().zip(PRE_PASSES) {
-                // The cleanups read function behavior where they run; only `-O0` runs the one after
-                // the legalization.
+            let changed = |kinds: &[&str]| {
+                pre.iter().any(|pass| {
+                    kinds.contains(&pass["kind"].as_str().unwrap())
+                        && !array(&pass["steps"]).is_empty()
+                })
+            };
+            for (at, (pass, (kind, kinds, when))) in pre.iter().zip(PRE_PASSES).enumerate() {
+                let cleaning = level != OptLevel::O0;
+                let ran = match when {
+                    Always => true,
+                    Cleaning => cleaning,
+                    Unoptimized => !cleaning,
+                    Specialized => {
+                        cleaning
+                            && !(array(&pre[0]["steps"]).is_empty()
+                                && array(&pre[0]["added"]).is_empty())
+                    }
+                    RetsRemoved => cleaning && changed(&["forwarded_ret_elim", "dead_ret_elim"]),
+                    PayloadsReused => cleaning && changed(&["reuse_terminal_word_buffers"]),
+                };
+                // The passes that read function behavior list it where they run.
                 assert_eq!(
-                    pass["func_behavior"].is_null(),
-                    !(matches!(kind, "evm_legalize_cfg_cleanup" | "mem_cleanup")
-                        || (kind == "post_evm_legalize_cfg_cleanup" && level == OptLevel::O0)),
-                    "{name}: {kind}"
+                    !pass["func_behavior"].is_null(),
+                    READS_BEHAVIOR.contains(&kind) && ran,
+                    "{name}: {at} {kind}"
+                );
+                assert!(
+                    ran || (array(&pass["steps"]).is_empty()
+                        && array(&pass["added"]).is_empty()
+                        && array(&pass["removed"]).is_empty()
+                        && pass["decls"].is_null()),
+                    "{name}: {at} {kind} did not run"
                 );
                 assert!(
                     pass["decls"].is_null() || pass["decls"].is_string(),
@@ -362,47 +539,58 @@ fn checked_sidecars(
                     "{name}: {kind}"
                 );
                 let steps = array(&pass["steps"]);
-                // The dead code eliminations take a step for each of their rounds.
-                let rounds = matches!(kind, "mem_cleanup" | "evm_legalize_adce");
-                assert!(steps.len() <= 1 || rounds, "{name}");
+                // The passes that run rounds take a step for each, and those of several steps
+                // take each in turn.
+                let rounds = matches!(
+                    kind,
+                    "mem_cleanup"
+                        | "dead_alloca_trees"
+                        | "evm_legalize_adce"
+                        | "scalar_canonicalize"
+                        | "known_bits_simplify"
+                        | "sccp"
+                        | "gvn"
+                        | "licm"
+                );
+                assert!(steps.len() <= 1 || rounds, "{name}: {at} {kind}");
                 assert!(!kinds.is_empty() || steps.is_empty(), "{name}");
                 for step in steps {
                     assert!(kinds.contains(&step["kind"].as_str().unwrap()), "{name}");
-                    // Only a dead code elimination has facts, the loops it proves finite.
-                    let dead_code = matches!(
-                        step["kind"].as_str().unwrap(),
-                        "mem_adce" | "evm_legalize_adce"
-                    );
+                    // The steps of the machine kinds have the facts they have in `machine_steps`,
+                    // and the dead code eliminations the loops they prove finite.
+                    let step_kind = step["kind"].as_str().unwrap();
+                    let machine = MACHINE_STEPS.contains(&step_kind) && step_kind != "edge_split";
+                    let dead_code = matches!(step_kind, "mem_adce" | "evm_legalize_adce");
                     for func in array(&step["funcs"]) {
                         let mut facts = func["facts"].clone();
                         let finite_loops = facts["finite_loops"].take();
-                        assert!(dead_code || finite_loops == json!([]), "{name}");
+                        assert!(
+                            dead_code || machine || finite_loops == json!([]),
+                            "{name}: {step_kind}"
+                        );
                         facts["finite_loops"] = json!([]);
-                        assert_eq!(
-                            facts,
-                            json!({
-                                "known_bits": [],
-                                "demanded_bits": null,
-                                "sccp": null,
-                                "finite_loops": [],
-                                "gvn": null,
-                                "ranges": null
-                            }),
-                            "{name}"
+                        assert!(
+                            machine
+                                || facts
+                                    == json!({
+                                        "known_bits": [],
+                                        "demanded_bits": null,
+                                        "sccp": null,
+                                        "finite_loops": [],
+                                        "gvn": null,
+                                        "ranges": null
+                                    }),
+                            "{name}: {step_kind}"
                         );
                     }
                 }
             }
-            let only_pre = &PRE_PASSES[..PRE_PASSES.len() - 1];
             for pass in array(&lowering["machine_steps"]["passes"]) {
                 let kind = pass["kind"].as_str().unwrap();
-                assert!(!only_pre.iter().any(|(pass, _)| *pass == kind), "{name}");
+                assert!(MACHINE_PASSES.contains(&kind), "{name}: {kind}");
                 for step in array(&pass["steps"]) {
                     let kind = step["kind"].as_str().unwrap();
-                    assert!(
-                        !only_pre.iter().any(|(_, kinds)| kinds.contains(&kind)),
-                        "{name}"
-                    );
+                    assert!(MACHINE_STEPS.contains(&kind), "{name}: {kind}");
                 }
             }
             for (key, ir) in [
@@ -573,10 +761,13 @@ fn checked_sidecars(
                 assert_eq!(funcs, written, "{name}, {level:?}: the composed {key}");
                 if level == OptLevel::O0 {
                     assert_eq!(steps["profile"], "off");
+                    // The record before the machine stage has the passes of the cleanups, empty.
                     assert!(
                         array(&steps["passes"])
                             .iter()
-                            .all(|pass| !MACHINE_ROUND.contains(&pass["kind"].as_str().unwrap())),
+                            .filter(|pass| MACHINE_ROUND.contains(&pass["kind"].as_str().unwrap()))
+                            .all(|pass| key == "pre_machine_steps"
+                                && array(&pass["steps"]).is_empty()),
                         "{name}: a pass of the pass round at -O0"
                     );
                 }
@@ -684,7 +875,12 @@ fn sidecar_names_the_steps_before_memory_legalization(fixture: Fixture<&str>) {
         for section in array(&json["sections"]) {
             let lowering = &section["lowering"];
             // The passes the optimizing levels run have nothing to do at `-O0`.
-            for pass in array(&lowering["pre_machine_steps"]["passes"]) {
+            for (at, pass) in array(&lowering["pre_machine_steps"]["passes"])
+                .iter()
+                .enumerate()
+            {
+                // The passes of the groups that the optimizing levels run are in `-O0`'s record, empty.
+                let optimizing = |at: usize| [0..6, 19..40, 44..66].iter().any(|r| r.contains(&at));
                 if matches!(
                     pass["kind"].as_str().unwrap(),
                     "constref_specialize"
@@ -693,9 +889,8 @@ fn sidecar_names_the_steps_before_memory_legalization(fixture: Fixture<&str>) {
                         | "obj_abi_elide"
                         | "obj_load_store"
                         | "prune_funcs"
-                        | "aggregate_cleanup"
-                        | "raw_memory_cleanup"
-                ) {
+                ) || optimizing(at)
+                {
                     assert!(
                         array(&pass["steps"]).is_empty()
                             && array(&pass["added"]).is_empty()

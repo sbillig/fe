@@ -29,7 +29,7 @@
 //! Version 9 records the memory legalization and the cleanup after it in front of those, as four
 //! passes: `legalize_edge_split`, `mem_legalize`, `mem_cleanup` (steps of kinds `dead_slots` and
 //! `mem_adce`) and `raw_memory_cleanup`, and `lowered` is the module just before the memory
-//! legalization.
+//! legalization. (Version 12 splits `raw_memory_cleanup` into its passes.)
 //!
 //! Version 10 records the `CfgCleanup` that ends each run of the dead code elimination in the
 //! cleanup as its own step: `mem_cleanup` has steps of kinds `dead_slots`, `mem_adce` (the dead
@@ -41,7 +41,13 @@
 //! declarations (`decls`), and add (`added`) or drop (`removed`) functions.
 //!
 //! Version 12 adds `ir_unoptimized`, the module as Fe hands it to Sonatina, dumped before the
-//! optimizer runs; `ir` stays the module the backend compiles.
+//! optimizer runs; `ir` stays the module the backend compiles. It records the passes of the
+//! constref specialization, the aggregate cleanup and the raw memory cleanup one by one, so that
+//! `pre_machine_steps` has seventy-one passes, each dead code elimination round and each pass of a
+//! round of passes with the steps it takes, and `reuse_terminal_word_buffers` and
+//! `dead_alloca_trees` as passes of their own. A pass lists the function behavior it reads only if it
+//! ran. A terminal word the raw memory cleanup reuses is returned by `evm_return_word` (reverted by
+//! `evm_revert_bare_word`), which names no memory, where it was stored at address 0 and returned.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -116,13 +122,15 @@ pub struct SidecarLowering {
     pub machine_steps: SidecarMachineSteps,
     /// Every pass from the selection of the section's functions to the critical-edge split
     /// before machine lowering: `lowered` is each function just after the selection and
-    /// `start_decls` the declarations of the module; the passes are always the twenty-five of
+    /// `start_decls` the declarations of the module; the passes are always the seventy-one of
     /// `PRE_PASSES` of the tests, `constref_specialize` to `edge_split`, in that order, each
     /// listing the functions it changed as it left them, those of `edge_split` as `source_ir`
-    /// writes them. Each has at most one step, of its own kind, but `mem_cleanup`, whose steps
-    /// are `dead_slots`, `mem_adce` and `mem_cfg_cleanup`, each round of the cleanup loop taking
-    /// them in turn, a step that changed no function left out, and `prune_funcs` and
-    /// `post_validate_prune`, which have none.
+    /// writes them, and a pass that did not run listing none. A pass of a round of passes
+    /// takes the steps the pass takes in `machine_steps`; the others have at most one step, of
+    /// their own kind, but `mem_cleanup` and `dead_alloca_trees`, whose steps are `dead_slots`,
+    /// `mem_adce` and `mem_cfg_cleanup`, each round of the cleanup loop taking them in turn, and
+    /// `licm`, which takes `licm` and `cfg_cleanup`; a step that changed no function is left out,
+    /// and `prune_funcs` and `post_validate_prune` have none.
     pub pre_machine_steps: SidecarPreMachineSteps,
 }
 
@@ -483,12 +491,24 @@ fn pass_name(kind: MachinePassKind) -> &'static str {
         MachinePassKind::EvmLegalizeAdce => "evm_legalize_adce",
         MachinePassKind::EvmLegalizeCfgCleanup => "evm_legalize_cfg_cleanup",
         MachinePassKind::PostEvmLegalizeCfgCleanup => "post_evm_legalize_cfg_cleanup",
-        MachinePassKind::AggregateCleanup => "aggregate_cleanup",
+        MachinePassKind::AggregateCombine => "aggregate_combine",
+        MachinePassKind::AggregateScalarize => "aggregate_scalarize",
+        MachinePassKind::UniformConstArg => "uniform_const_arg",
+        MachinePassKind::DeadArgElim => "dead_arg_elim",
+        MachinePassKind::ForwardedRetElim => "forwarded_ret_elim",
+        MachinePassKind::DeadRetElim => "dead_ret_elim",
+        MachinePassKind::Licm => "licm",
+        MachinePassKind::LoadStore => "load_store",
+        MachinePassKind::CheckedArithElim => "checked_arith_elim",
+        MachinePassKind::MergeIndexChecks => "merge_index_checks",
+        MachinePassKind::RangeBranchSimplify => "range_branch_simplify",
+        MachinePassKind::LoopStrengthReduce => "loop_strength_reduce",
         MachinePassKind::PostValidatePrune => "post_validate_prune",
         MachinePassKind::LegalizeEdgeSplit => "legalize_edge_split",
         MachinePassKind::MemLegalize => "mem_legalize",
         MachinePassKind::MemCleanup => "mem_cleanup",
-        MachinePassKind::RawMemoryCleanup => "raw_memory_cleanup",
+        MachinePassKind::DeadAllocaTrees => "dead_alloca_trees",
+        MachinePassKind::ReuseTerminalWordBuffers => "reuse_terminal_word_buffers",
         MachinePassKind::FoldFresh => "fold_fresh",
         MachinePassKind::KeccakWords => "keccak_words",
         MachinePassKind::PromoteMallocs => "promote_mallocs",
@@ -524,13 +544,24 @@ fn step_name(kind: StepKind) -> &'static str {
         StepKind::EvmLegalizeAdce => "evm_legalize_adce",
         StepKind::EvmLegalizeCfgCleanup => "evm_legalize_cfg_cleanup",
         StepKind::PostEvmLegalizeCfgCleanup => "post_evm_legalize_cfg_cleanup",
-        StepKind::AggregateCleanup => "aggregate_cleanup",
+        StepKind::AggregateCombine => "aggregate_combine",
+        StepKind::AggregateScalarize => "aggregate_scalarize",
+        StepKind::UniformConstArg => "uniform_const_arg",
+        StepKind::DeadArgElim => "dead_arg_elim",
+        StepKind::ForwardedRetElim => "forwarded_ret_elim",
+        StepKind::DeadRetElim => "dead_ret_elim",
+        StepKind::Licm => "licm",
+        StepKind::LoadStore => "load_store",
+        StepKind::CheckedArithElim => "checked_arith_elim",
+        StepKind::MergeIndexChecks => "merge_index_checks",
+        StepKind::RangeBranchSimplify => "range_branch_simplify",
+        StepKind::LoopStrengthReduce => "loop_strength_reduce",
         StepKind::LegalizeEdgeSplit => "legalize_edge_split",
         StepKind::MemLegalize => "mem_legalize",
         StepKind::DeadSlots => "dead_slots",
         StepKind::MemAdce => "mem_adce",
         StepKind::MemCfgCleanup => "mem_cfg_cleanup",
-        StepKind::RawMemoryCleanup => "raw_memory_cleanup",
+        StepKind::ReuseTerminalWordBuffers => "reuse_terminal_word_buffers",
         StepKind::FoldFresh => "fold_fresh",
         StepKind::KeccakWords => "keccak_words",
         StepKind::PromoteMallocs => "promote_mallocs",

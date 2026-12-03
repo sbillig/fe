@@ -7061,7 +7061,7 @@ dependencies = [
 [[package]]
 name = "sonatina-codegen"
 version = "0.1.0"
-source = "git+https://github.com/sbillig/sonatina?rev=299c09e69a072d7c1125d855cc5116e43659d491#299c09e69a072d7c1125d855cc5116e43659d491"
+source = "git+https://github.com/sbillig/sonatina?rev=7fa79d8698b5bc1ff200ea7c2ff0d4fb0251398c#7fa79d8698b5bc1ff200ea7c2ff0d4fb0251398c"
 dependencies = [
  "bit-set",
  "cranelift-entity 0.136.1",
@@ -7081,7 +7081,7 @@ dependencies = [
 [[package]]
 name = "sonatina-cranelift"
 version = "0.1.0"
-source = "git+https://github.com/sbillig/sonatina?rev=299c09e69a072d7c1125d855cc5116e43659d491#299c09e69a072d7c1125d855cc5116e43659d491"
+source = "git+https://github.com/sbillig/sonatina?rev=7fa79d8698b5bc1ff200ea7c2ff0d4fb0251398c#7fa79d8698b5bc1ff200ea7c2ff0d4fb0251398c"
 dependencies = [
  "cranelift-codegen 0.135.2",
  "cranelift-entity 0.136.1",
@@ -7100,7 +7100,7 @@ dependencies = [
 [[package]]
 name = "sonatina-ir"
 version = "0.1.0"
-source = "git+https://github.com/sbillig/sonatina?rev=299c09e69a072d7c1125d855cc5116e43659d491#299c09e69a072d7c1125d855cc5116e43659d491"
+source = "git+https://github.com/sbillig/sonatina?rev=7fa79d8698b5bc1ff200ea7c2ff0d4fb0251398c#7fa79d8698b5bc1ff200ea7c2ff0d4fb0251398c"
 dependencies = [
  "bit-set",
  "bitflags 2.11.0",
@@ -7125,7 +7125,7 @@ dependencies = [
 [[package]]
 name = "sonatina-macros"
 version = "0.1.0"
-source = "git+https://github.com/sbillig/sonatina?rev=299c09e69a072d7c1125d855cc5116e43659d491#299c09e69a072d7c1125d855cc5116e43659d491"
+source = "git+https://github.com/sbillig/sonatina?rev=7fa79d8698b5bc1ff200ea7c2ff0d4fb0251398c#7fa79d8698b5bc1ff200ea7c2ff0d4fb0251398c"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7135,7 +7135,7 @@ dependencies = [
 [[package]]
 name = "sonatina-parser"
 version = "0.1.0"
-source = "git+https://github.com/sbillig/sonatina?rev=299c09e69a072d7c1125d855cc5116e43659d491#299c09e69a072d7c1125d855cc5116e43659d491"
+source = "git+https://github.com/sbillig/sonatina?rev=7fa79d8698b5bc1ff200ea7c2ff0d4fb0251398c#7fa79d8698b5bc1ff200ea7c2ff0d4fb0251398c"
 dependencies = [
  "annotate-snippets",
  "bimap",
@@ -7156,7 +7156,7 @@ dependencies = [
 [[package]]
 name = "sonatina-sp1"
 version = "0.1.0"
-source = "git+https://github.com/sbillig/sonatina?rev=299c09e69a072d7c1125d855cc5116e43659d491#299c09e69a072d7c1125d855cc5116e43659d491"
+source = "git+https://github.com/sbillig/sonatina?rev=7fa79d8698b5bc1ff200ea7c2ff0d4fb0251398c#7fa79d8698b5bc1ff200ea7c2ff0d4fb0251398c"
 dependencies = [
  "object",
  "tempfile",
@@ -7166,7 +7166,7 @@ dependencies = [
 [[package]]
 name = "sonatina-triple"
 version = "0.1.0"
-source = "git+https://github.com/sbillig/sonatina?rev=299c09e69a072d7c1125d855cc5116e43659d491#299c09e69a072d7c1125d855cc5116e43659d491"
+source = "git+https://github.com/sbillig/sonatina?rev=7fa79d8698b5bc1ff200ea7c2ff0d4fb0251398c#7fa79d8698b5bc1ff200ea7c2ff0d4fb0251398c"
 dependencies = [
  "thiserror 2.0.18",
 ]
@@ -7174,7 +7174,7 @@ dependencies = [
 [[package]]
 name = "sonatina-verifier"
 version = "0.1.0"
-source = "git+https://github.com/sbillig/sonatina?rev=299c09e69a072d7c1125d855cc5116e43659d491#299c09e69a072d7c1125d855cc5116e43659d491"
+source = "git+https://github.com/sbillig/sonatina?rev=7fa79d8698b5bc1ff200ea7c2ff0d4fb0251398c#7fa79d8698b5bc1ff200ea7c2ff0d4fb0251398c"
 dependencies = [
  "cranelift-entity 0.136.1",
  "rpds",
@@ -7190,7 +7190,7 @@ dependencies = [
 [[package]]
 name = "sonatina-wasm"
 version = "0.1.0"
-source = "git+https://github.com/sbillig/sonatina?rev=299c09e69a072d7c1125d855cc5116e43659d491#299c09e69a072d7c1125d855cc5116e43659d491"
+source = "git+https://github.com/sbillig/sonatina?rev=7fa79d8698b5bc1ff200ea7c2ff0d4fb0251398c#7fa79d8698b5bc1ff200ea7c2ff0d4fb0251398c"
 dependencies = [
  "rustc-hash 2.1.1",
  "sonatina-codegen",
