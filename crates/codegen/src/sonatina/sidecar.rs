@@ -48,6 +48,15 @@
 //! `dead_alloca_trees` as passes of their own. A pass lists the function behavior it reads only if it
 //! ran. A terminal word the raw memory cleanup reuses is returned by `evm_return_word` (reverted by
 //! `evm_revert_bare_word`), which names no memory, where it was stored at address 0 and returned.
+//!
+//! Version 13 lists what four more kinds of step relied on or did, in their `facts`: `ranges` of a
+//! `range_branch_simplify` step that decides a branch (the range analysis of the function before
+//! it, as a `known_bits_simplify` step lists it); `hoists` of a `licm` step (each loop's
+//! preheader and its hoisted statements, with their blocks and reasons); `strength` of a
+//! `loop_strength_reduce` step (each address recurrence, with its induction variable, init, step,
+//! base, new phi and the accesses it serves); and `load_store` of a `load_store` step that changed
+//! the function (the loads it replaced, with where the value came from, the stores it removed,
+//! with why, and the instructions of dead allocations).
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -77,7 +86,7 @@ use super::{
 use crate::{OptLevel, runtime_package::ensure_runtime_package_has_roots};
 
 /// The version of the sidecar format, raised with each change to it.
-pub const SIDECAR_VERSION: u32 = 12;
+pub const SIDECAR_VERSION: u32 = 13;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SonatinaSidecar {

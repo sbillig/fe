@@ -445,7 +445,7 @@ fn checked_sidecars(
             }
         }
         let json: Value = serde_json::from_str(&serde_json::to_string(sidecar).unwrap()).unwrap();
-        assert_eq!(json["version"], 12);
+        assert_eq!(json["version"], 13);
         for section in array(&json["sections"]) {
             let lowering = &section["lowering"];
             let source_ir = lowering["source_ir"].as_str().unwrap();
