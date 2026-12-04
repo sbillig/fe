@@ -62,9 +62,9 @@ use sonatina_codegen::{
         ObjectArtifact,
         lowering::{
             CodeLabel, CodePoint, DynSpInitLowering, FixedMallocRule, FuncSnap, GvnOperand,
-            GvnTerm, MachinePass, MachinePassKind, MachineSteps, MallocLowering, ObjLocLowering,
-            SectionLowering, SpillLocation, StableLowering, StackSlot, StepFacts, StepKind,
-            WordRange,
+            GvnTerm, HoistReason, MachinePass, MachinePassKind, MachineSteps, MallocLowering,
+            ObjLocLowering, SectionLowering, SpillLocation, StableLowering, StackSlot, StepFacts,
+            StepKind, WordRange,
         },
     },
 };
@@ -236,6 +236,53 @@ pub struct SidecarStepFacts {
     pub finite_loops: Vec<SidecarFiniteLoop>,
     pub gvn: Option<SidecarGvnFacts>,
     pub ranges: Option<SidecarRangeFacts>,
+    /// For a `licm` step: the loops it hoisted statements out of, in the order it did.
+    pub hoists: Vec<SidecarLoopHoist>,
+}
+
+/// The statements `licm` moved out of the loop with `header` to its `preheader`.
+#[derive(Debug, Clone, Serialize)]
+pub struct SidecarLoopHoist {
+    /// A block of the function before the step.
+    pub header: u32,
+    /// A block of the function after the step.
+    pub preheader: u32,
+    /// The preheader is a block the step made.
+    pub created: bool,
+    /// In the order moved. The statements keep their ids.
+    pub hoisted: Vec<SidecarHoisted>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SidecarHoisted {
+    pub inst: u32,
+    /// The block of the loop it was in when moved: a block of the function before the step, or
+    /// the preheader the hoist of an inner loop made.
+    pub from: u32,
+    pub why: SidecarHoistReason,
+}
+
+/// Why a statement may run in the preheader.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidecarHoistReason {
+    /// A read of an object that no write in the loop reaches.
+    ObjectRead,
+    /// It has no effect, cannot fault and may run on a path that did not run it.
+    Speculable,
+    /// It has no effect, but may fault or depend on a guard, and the first iteration of every
+    /// entry to the loop reaches it.
+    FirstIteration,
+}
+
+impl From<HoistReason> for SidecarHoistReason {
+    fn from(reason: HoistReason) -> Self {
+        match reason {
+            HoistReason::ObjectRead => Self::ObjectRead,
+            HoistReason::Speculable => Self::Speculable,
+            HoistReason::FirstIteration => Self::FirstIteration,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -423,6 +470,24 @@ impl From<&StepFacts> for SidecarStepFacts {
                     .map(|(value, phi)| (value.as_u32(), phi.as_u32()))
                     .collect(),
             }),
+            hoists: facts
+                .hoists
+                .iter()
+                .map(|hoist| SidecarLoopHoist {
+                    header: hoist.header.as_u32(),
+                    preheader: hoist.preheader.as_u32(),
+                    created: hoist.created,
+                    hoisted: hoist
+                        .hoisted
+                        .iter()
+                        .map(|hoisted| SidecarHoisted {
+                            inst: hoisted.inst.as_u32(),
+                            from: hoisted.from.as_u32(),
+                            why: hoisted.why.into(),
+                        })
+                        .collect(),
+                })
+                .collect(),
             ranges: facts.ranges.as_ref().map(|ranges| SidecarRangeFacts {
                 unreachable: ranges
                     .unreachable
@@ -1148,4 +1213,57 @@ pub fn emit_ingot_sonatina_sidecar(
         }
     }
     Ok(sidecars)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use sonatina_codegen::object::lowering::{Hoisted, LoopHoist};
+    use sonatina_ir::InstId;
+
+    use super::*;
+
+    #[test]
+    fn lists_the_statements_licm_hoisted() {
+        let hoisted = |inst, from, why| Hoisted {
+            inst: InstId(inst),
+            from: BlockId(from),
+            why,
+        };
+        let facts = StepFacts {
+            hoists: vec![
+                LoopHoist {
+                    header: BlockId(3),
+                    preheader: BlockId(0),
+                    created: false,
+                    hoisted: vec![hoisted(7, 5, HoistReason::Speculable)],
+                },
+                LoopHoist {
+                    header: BlockId(56),
+                    preheader: BlockId(1109),
+                    created: true,
+                    hoisted: vec![
+                        hoisted(12, 178, HoistReason::ObjectRead),
+                        hoisted(13, 178, HoistReason::FirstIteration),
+                    ],
+                },
+            ],
+            ..StepFacts::default()
+        };
+        let json = serde_json::to_value(SidecarStepFacts::from(&facts)).unwrap();
+        assert_eq!(
+            json["hoists"],
+            json!([
+                {"header": 3, "preheader": 0, "created": false, "hoisted": [
+                    {"inst": 7, "from": 5, "why": "speculable"}]},
+                {"header": 56, "preheader": 1109, "created": true, "hoisted": [
+                    {"inst": 12, "from": 178, "why": "object_read"},
+                    {"inst": 13, "from": 178, "why": "first_iteration"}]},
+            ])
+        );
+        assert_eq!(
+            serde_json::to_value(SidecarStepFacts::from(&StepFacts::default())).unwrap()["hoists"],
+            json!([])
+        );
+    }
 }

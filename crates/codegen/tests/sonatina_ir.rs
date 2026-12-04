@@ -569,6 +569,18 @@ fn checked_sidecars(
                             "{name}: {step_kind}"
                         );
                         facts["finite_loops"] = json!([]);
+                        // These steps list what their rewrites relied on.
+                        if step_kind == "range_branch_simplify" {
+                            assert!(facts["ranges"].is_object(), "{name}: {step_kind}");
+                            facts["ranges"] = json!(null);
+                        }
+                        if step_kind == "licm" {
+                            assert!(
+                                !facts["hoists"].as_array().unwrap().is_empty(),
+                                "{name}: {step_kind}"
+                            );
+                            facts["hoists"] = json!([]);
+                        }
                         assert!(
                             machine
                                 || facts
@@ -578,7 +590,8 @@ fn checked_sidecars(
                                         "sccp": null,
                                         "finite_loops": [],
                                         "gvn": null,
-                                        "ranges": null
+                                        "ranges": null,
+                                        "hoists": []
                                     }),
                             "{name}: {step_kind}"
                         );
