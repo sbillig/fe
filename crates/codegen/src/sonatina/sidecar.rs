@@ -61,10 +61,10 @@ use sonatina_codegen::{
     object::{
         ObjectArtifact,
         lowering::{
-            CodeLabel, CodePoint, DynSpInitLowering, FixedMallocRule, FuncSnap, GvnOperand,
-            GvnTerm, HoistReason, MachinePass, MachinePassKind, MachineSteps, MallocLowering,
-            ObjLocLowering, SectionLowering, SpillLocation, StableLowering, StackSlot, StepFacts,
-            StepKind, WordRange,
+            AvailSource, CodeLabel, CodePoint, DynSpInitLowering, FixedMallocRule, FuncSnap,
+            GvnOperand, GvnTerm, HoistReason, LoadStoreFacts, MachinePass, MachinePassKind,
+            MachineSteps, MallocLowering, ObjLocLowering, SectionLowering, SpillLocation,
+            StableLowering, StackSlot, StepFacts, StepKind, StoreRemoval, WordRange,
         },
     },
 };
@@ -238,6 +238,150 @@ pub struct SidecarStepFacts {
     pub ranges: Option<SidecarRangeFacts>,
     /// For a `licm` step: the loops it hoisted statements out of, in the order it did.
     pub hoists: Vec<SidecarLoopHoist>,
+    /// For a `loop_strength_reduce` step: the address recurrences it made, in the order it did.
+    pub strength: Vec<SidecarStrengthFamily>,
+    /// For a `load_store` step that changed the function.
+    pub load_store: Option<SidecarLoadStoreFacts>,
+}
+
+/// The memory accesses of a loop whose addresses `loop_strength_reduce` made one recurrence of: an
+/// access with `old_addr` for operand now reads `phi + offset_bytes`, where `phi` is, in each
+/// iteration, the integer address `base + const_bytes + coeff_bytes * iv` (`base` is a pointer
+/// as its integer address, and a missing base is address zero).
+///
+/// A value of the step's input is the value before the step; one the step made earlier is its
+/// value there.
+#[derive(Debug, Clone, Serialize)]
+pub struct SidecarStrengthFamily {
+    /// The loop's header and latch, blocks of the function before the step.
+    pub header: u32,
+    pub latch: u32,
+    /// A block of the function after the step, which the step may have made.
+    pub preheader: u32,
+    /// A phi of `header` that takes `init` from `preheader` and `iv + step` from `latch`.
+    pub iv: u32,
+    pub init: SidecarGvnOperand,
+    pub step: i64,
+    pub base: Option<SidecarGvnOperand>,
+    pub coeff_bytes: i64,
+    pub const_bytes: i64,
+    /// `coeff_bytes * step`.
+    pub step_bytes: i64,
+    /// A phi of `header` that takes `init_addr` from `preheader` and `step_value` from `latch`.
+    pub phi: u32,
+    /// The address of the first iteration, computed in `preheader`.
+    pub init_addr: u32,
+    /// `phi + step_bytes`, computed in `latch`.
+    pub step_value: u32,
+    pub users: Vec<SidecarStrengthUser>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SidecarStrengthUser {
+    pub inst: u32,
+    /// Its address operand before the step.
+    pub old_addr: u32,
+    /// Its address operand after the step is `phi + offset_bytes`.
+    pub offset_bytes: i64,
+}
+
+/// What a `load_store` step removed, in the order it did, of the function before it. It makes no
+/// instruction or value.
+#[derive(Debug, Clone, Serialize)]
+pub struct SidecarLoadStoreFacts {
+    /// The loads whose result a value replaced.
+    pub forwarded: Vec<SidecarForwardedLoad>,
+    pub removed_stores: Vec<SidecarRemovedStore>,
+    /// The instructions the removal of dead allocations took, in the order of the function: each
+    /// `evm_malloc`, the address arithmetic derived from it and the stores into it.
+    pub dead_mallocs: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SidecarForwardedLoad {
+    pub load: u32,
+    /// What replaced the load's result, which may be the result of a load an earlier entry
+    /// replaced.
+    pub value: SidecarGvnOperand,
+    pub source: SidecarAvailSource,
+}
+
+/// Where the value a location holds came from: the last access of the location, on the way to the
+/// instruction, that made it available.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidecarAvailSource {
+    /// A store of the value earlier in the block.
+    Store(u32),
+    /// A load earlier in the block, whose result is the value.
+    Load(u32),
+    /// The block's entry: the value was available there on every path.
+    Entry,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SidecarRemovedStore {
+    pub inst: u32,
+    pub why: SidecarStoreRemoval,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidecarStoreRemoval {
+    /// It wrote what its location already held: `value`, from `source`.
+    Redundant {
+        value: SidecarGvnOperand,
+        source: SidecarAvailSource,
+    },
+    /// Nothing reads what it wrote before the location is written again or no longer matters.
+    Dead,
+}
+
+impl From<AvailSource> for SidecarAvailSource {
+    fn from(source: AvailSource) -> Self {
+        match source {
+            AvailSource::Store(inst) => Self::Store(inst.as_u32()),
+            AvailSource::Load(inst) => Self::Load(inst.as_u32()),
+            AvailSource::Entry => Self::Entry,
+        }
+    }
+}
+
+impl From<&LoadStoreFacts> for SidecarLoadStoreFacts {
+    fn from(facts: &LoadStoreFacts) -> Self {
+        Self {
+            forwarded: facts
+                .forwarded
+                .iter()
+                .map(|forwarded| SidecarForwardedLoad {
+                    load: forwarded.load.as_u32(),
+                    value: (&forwarded.value).into(),
+                    source: forwarded.source.into(),
+                })
+                .collect(),
+            removed_stores: facts
+                .removed_stores
+                .iter()
+                .map(|removed| SidecarRemovedStore {
+                    inst: removed.inst.as_u32(),
+                    why: match &removed.why {
+                        StoreRemoval::Redundant { value, source } => {
+                            SidecarStoreRemoval::Redundant {
+                                value: value.into(),
+                                source: (*source).into(),
+                            }
+                        }
+                        StoreRemoval::Dead => SidecarStoreRemoval::Dead,
+                    },
+                })
+                .collect(),
+            dead_mallocs: facts
+                .dead_mallocs
+                .iter()
+                .map(|inst| inst.as_u32())
+                .collect(),
+        }
+    }
 }
 
 /// The statements `licm` moved out of the loop with `header` to its `preheader`.
@@ -488,6 +632,35 @@ impl From<&StepFacts> for SidecarStepFacts {
                         .collect(),
                 })
                 .collect(),
+            strength: facts
+                .strength
+                .iter()
+                .map(|family| SidecarStrengthFamily {
+                    header: family.header.as_u32(),
+                    latch: family.latch.as_u32(),
+                    preheader: family.preheader.as_u32(),
+                    iv: family.iv.as_u32(),
+                    init: (&family.init).into(),
+                    step: family.step,
+                    base: family.base.as_ref().map(Into::into),
+                    coeff_bytes: family.coeff_bytes,
+                    const_bytes: family.const_bytes,
+                    step_bytes: family.step_bytes,
+                    phi: family.phi.as_u32(),
+                    init_addr: family.init_addr.as_u32(),
+                    step_value: family.step_value.as_u32(),
+                    users: family
+                        .users
+                        .iter()
+                        .map(|user| SidecarStrengthUser {
+                            inst: user.inst.as_u32(),
+                            old_addr: user.old_addr.as_u32(),
+                            offset_bytes: user.offset_bytes,
+                        })
+                        .collect(),
+                })
+                .collect(),
+            load_store: facts.load_store.as_ref().map(Into::into),
             ranges: facts.ranges.as_ref().map(|ranges| SidecarRangeFacts {
                 unreachable: ranges
                     .unreachable
@@ -1218,8 +1391,10 @@ pub fn emit_ingot_sonatina_sidecar(
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use sonatina_codegen::object::lowering::{Hoisted, LoopHoist};
-    use sonatina_ir::InstId;
+    use sonatina_codegen::object::lowering::{
+        ForwardedLoad, Hoisted, LoopHoist, RemovedStore, StrengthFamily, StrengthUser,
+    };
+    use sonatina_ir::{Immediate, InstId, ValueId};
 
     use super::*;
 
@@ -1264,6 +1439,97 @@ mod tests {
         assert_eq!(
             serde_json::to_value(SidecarStepFacts::from(&StepFacts::default())).unwrap()["hoists"],
             json!([])
+        );
+    }
+
+    #[test]
+    fn lists_the_recurrences_loop_strength_reduce_made() {
+        let facts = StepFacts {
+            strength: vec![StrengthFamily {
+                header: BlockId(3),
+                latch: BlockId(3),
+                preheader: BlockId(0),
+                iv: ValueId(45),
+                init: GvnOperand::Imm(Immediate::zero(sonatina_ir::Type::I256)),
+                step: 1,
+                base: Some(GvnOperand::Value(ValueId(59))),
+                coeff_bytes: -32,
+                const_bytes: 224,
+                step_bytes: -32,
+                phi: ValueId(95),
+                init_addr: ValueId(94),
+                step_value: ValueId(96),
+                users: vec![StrengthUser {
+                    inst: InstId(30),
+                    old_addr: ValueId(29),
+                    offset_bytes: 0,
+                }],
+            }],
+            ..StepFacts::default()
+        };
+        let json = serde_json::to_value(SidecarStepFacts::from(&facts)).unwrap();
+        assert_eq!(
+            json["strength"],
+            json!([{
+                "header": 3, "latch": 3, "preheader": 0, "iv": 45, "init": {"imm": "0"},
+                "step": 1, "base": {"value": 59}, "coeff_bytes": -32, "const_bytes": 224,
+                "step_bytes": -32, "phi": 95, "init_addr": 94, "step_value": 96,
+                "users": [{"inst": 30, "old_addr": 29, "offset_bytes": 0}]
+            }])
+        );
+    }
+
+    #[test]
+    fn lists_what_load_store_removed() {
+        let facts = StepFacts {
+            load_store: Some(LoadStoreFacts {
+                forwarded: vec![
+                    ForwardedLoad {
+                        load: InstId(7),
+                        value: GvnOperand::Value(ValueId(3)),
+                        source: AvailSource::Store(InstId(5)),
+                    },
+                    ForwardedLoad {
+                        load: InstId(9),
+                        value: GvnOperand::Imm(Immediate::zero(sonatina_ir::Type::I256)),
+                        source: AvailSource::Entry,
+                    },
+                ],
+                removed_stores: vec![
+                    RemovedStore {
+                        inst: InstId(5),
+                        why: StoreRemoval::Dead,
+                    },
+                    RemovedStore {
+                        inst: InstId(11),
+                        why: StoreRemoval::Redundant {
+                            value: GvnOperand::Value(ValueId(4)),
+                            source: AvailSource::Load(InstId(2)),
+                        },
+                    },
+                ],
+                dead_mallocs: vec![InstId(1), InstId(2)],
+            }),
+            ..StepFacts::default()
+        };
+        let json = serde_json::to_value(SidecarStepFacts::from(&facts)).unwrap();
+        assert_eq!(
+            json["load_store"],
+            json!({
+                "forwarded": [
+                    {"load": 7, "value": {"value": 3}, "source": {"store": 5}},
+                    {"load": 9, "value": {"imm": "0"}, "source": "entry"},
+                ],
+                "removed_stores": [
+                    {"inst": 5, "why": "dead"},
+                    {"inst": 11, "why": {"redundant": {"value": {"value": 4}, "source": {"load": 2}}}},
+                ],
+                "dead_mallocs": [1, 2],
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(SidecarStepFacts::from(&StepFacts::default())).unwrap()["load_store"],
+            json!(null)
         );
     }
 }

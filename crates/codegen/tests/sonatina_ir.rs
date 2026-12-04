@@ -581,6 +581,17 @@ fn checked_sidecars(
                             );
                             facts["hoists"] = json!([]);
                         }
+                        if step_kind == "loop_strength_reduce" {
+                            assert!(
+                                !facts["strength"].as_array().unwrap().is_empty(),
+                                "{name}: {step_kind}"
+                            );
+                            facts["strength"] = json!([]);
+                        }
+                        if step_kind == "load_store" {
+                            assert!(facts["load_store"].is_object(), "{name}: {step_kind}");
+                            facts["load_store"] = json!(null);
+                        }
                         assert!(
                             machine
                                 || facts
@@ -591,7 +602,9 @@ fn checked_sidecars(
                                         "finite_loops": [],
                                         "gvn": null,
                                         "ranges": null,
-                                        "hoists": []
+                                        "hoists": [],
+                                        "strength": [],
+                                        "load_store": null
                                     }),
                             "{name}: {step_kind}"
                         );
