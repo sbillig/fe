@@ -1,0 +1,9 @@
+# Experiment V0: build against the Sonatina worktree with SONATINA_EXP_NO_MODULE_OPT.
+[patch."https://github.com/sbillig/sonatina"]
+sonatina-ir = { path = "/home/sean/code/sonatina-worktrees/v0-exp/crates/ir" }
+sonatina-triple = { path = "/home/sean/code/sonatina-worktrees/v0-exp/crates/triple" }
+sonatina-codegen = { path = "/home/sean/code/sonatina-worktrees/v0-exp/crates/codegen" }
+sonatina-cranelift = { path = "/home/sean/code/sonatina-worktrees/v0-exp/crates/cranelift" }
+sonatina-wasm = { path = "/home/sean/code/sonatina-worktrees/v0-exp/crates/wasm" }
+sonatina-verifier = { path = "/home/sean/code/sonatina-worktrees/v0-exp/crates/verifier" }
+sonatina-sp1 = { path = "/home/sean/code/sonatina-worktrees/v0-exp/crates/sp1" }
