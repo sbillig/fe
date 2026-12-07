@@ -1826,7 +1826,7 @@ fn compile_lowered_object(
         .find(|artifact| artifact.object.0.as_str() == name)
         .ok_or_else(|| LowerError::Internal(format!("compiled object `{name}` not found")))?;
     let sidecar = texts
-        .map(|texts| SonatinaSidecar::new(texts, &name, &artifact))
+        .map(|texts| SonatinaSidecar::new(texts, &name, &sonatina_profile(optimization), &artifact))
         .transpose()?;
     Ok((artifact, trace, sidecar))
 }
