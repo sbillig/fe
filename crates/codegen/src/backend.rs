@@ -25,6 +25,37 @@ impl std::str::FromStr for OptLevel {
     }
 }
 
+/// What a Sonatina EVM build compiles at: the level's profile, or with
+/// `verified` Sonatina's verified profile at the level (`--verified`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Optimization {
+    pub level: OptLevel,
+    pub verified: bool,
+}
+
+impl Optimization {
+    /// `level`, verified if `verified`. The verified profile is defined at
+    /// `-O1` and `-Os`; `-O0` is verified as it is.
+    pub fn new(level: OptLevel, verified: bool) -> Result<Self, String> {
+        match level {
+            OptLevel::O2 if verified => {
+                Err("`--verified` requires optimization level 0, 1 or s".to_string())
+            }
+            OptLevel::O0 => Ok(level.into()),
+            _ => Ok(Self { level, verified }),
+        }
+    }
+}
+
+impl From<OptLevel> for Optimization {
+    fn from(level: OptLevel) -> Self {
+        Self {
+            level,
+            verified: false,
+        }
+    }
+}
+
 impl fmt::Display for OptLevel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

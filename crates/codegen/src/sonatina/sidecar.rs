@@ -83,7 +83,7 @@ use super::{
     IsolatedObjectCompiler, LowerError, ModuleTexts, select_ingot_runtime_packages,
     select_runtime_package_contract,
 };
-use crate::{OptLevel, runtime_package::ensure_runtime_package_has_roots};
+use crate::{Optimization, runtime_package::ensure_runtime_package_has_roots};
 
 /// The version of the sidecar format, raised with each change to it.
 pub const SIDECAR_VERSION: u32 = 13;
@@ -1335,14 +1335,14 @@ impl SonatinaSidecar {
 fn emit_runtime_package_sonatina_sidecar(
     db: &DriverDataBase,
     package: &RuntimePackage<'_>,
-    opt_level: OptLevel,
+    optimization: Optimization,
 ) -> Result<BTreeMap<String, SonatinaSidecar>, LowerError> {
     ensure_runtime_package_has_roots(db, package, "Sonatina sidecar")?;
     // Observability gives the symbol tables; it does not change the bytes.
     let mut compiler = IsolatedObjectCompiler {
         db,
         package,
-        opt_level,
+        optimization,
         emit_observability: true,
         compiled: HashMap::new(),
         trace_owner: None,
@@ -1370,23 +1370,25 @@ fn emit_runtime_package_sonatina_sidecar(
 pub fn emit_module_sonatina_sidecar(
     db: &DriverDataBase,
     top_mod: TopLevelMod<'_>,
-    opt_level: OptLevel,
+    optimization: impl Into<Optimization>,
     contract: Option<&str>,
 ) -> Result<BTreeMap<String, SonatinaSidecar>, LowerError> {
+    let optimization = optimization.into();
     let package = build_runtime_package(db, top_mod)?;
     let package = select_runtime_package_contract(db, package, contract)?;
-    emit_runtime_package_sonatina_sidecar(db, &package, opt_level)
+    emit_runtime_package_sonatina_sidecar(db, &package, optimization)
 }
 
 pub fn emit_ingot_sonatina_sidecar(
     db: &DriverDataBase,
     ingot: Ingot<'_>,
-    opt_level: OptLevel,
+    optimization: impl Into<Optimization>,
     contract: Option<&str>,
 ) -> Result<BTreeMap<String, SonatinaSidecar>, LowerError> {
+    let optimization = optimization.into();
     let mut sidecars = BTreeMap::new();
     for package in select_ingot_runtime_packages(db, ingot, contract)? {
-        for (name, sidecar) in emit_runtime_package_sonatina_sidecar(db, &package, opt_level)? {
+        for (name, sidecar) in emit_runtime_package_sonatina_sidecar(db, &package, optimization)? {
             if sidecars.insert(name.clone(), sidecar).is_some() {
                 return Err(LowerError::Internal(format!(
                     "duplicate root object `{name}` across ingot modules"
