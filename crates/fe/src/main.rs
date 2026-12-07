@@ -327,6 +327,12 @@ pub enum Command {
         backend: Option<BuildBackend>,
         #[command(flatten)]
         optimize: OptimizeArgs,
+        /// Compile with Sonatina's verified profile at the optimization level:
+        /// the level's optimizations without those whose output the proofs do
+        /// not yet check. Requires level `1` or `s` (at `0` the build is as
+        /// without it) and the Sonatina backend.
+        #[arg(long)]
+        verified: bool,
         /// Output directory for artifacts.
         #[arg(long)]
         out_dir: Option<Utf8PathBuf>,
@@ -868,6 +874,7 @@ pub fn run(opts: &Options) {
             contract,
             backend,
             optimize,
+            verified,
             out_dir,
             profile,
             emit,
@@ -903,6 +910,7 @@ pub fn run(opts: &Options) {
                     metadata_path,
                     contract.as_deref(),
                     optimize.as_deref(),
+                    *verified,
                     &emit,
                     out_dir.as_ref(),
                     profile,
@@ -910,8 +918,10 @@ pub fn run(opts: &Options) {
                 );
                 return;
             }
-            let opt_level = match effective_opt_level(optimize.as_deref()) {
-                Ok(level) => level,
+            let optimization = match effective_opt_level(optimize.as_deref())
+                .and_then(|level| codegen::Optimization::new(level, *verified))
+            {
+                Ok(optimization) => optimization,
                 Err(err) => {
                     eprintln!("Error: {err}");
                     std::process::exit(1);
@@ -923,7 +933,7 @@ pub fn run(opts: &Options) {
                 *standalone,
                 contract.as_deref(),
                 backend,
-                opt_level,
+                optimization,
                 &emit,
                 NativeLink {
                     paths: link,

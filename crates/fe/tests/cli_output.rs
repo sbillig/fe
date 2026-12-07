@@ -2920,6 +2920,66 @@ fn test_cli_build_from_metadata_optimize_override_warns() {
 }
 
 #[test]
+fn test_cli_build_verified_records_and_rebuilds_the_verified_profile() {
+    let temp = tempdir().expect("tempdir");
+    let root = temp.path();
+    write_app_with_path_dependency(root);
+
+    let out_dir = root.join("app/out");
+    let (output, exit_code) = run_fe_main(&[
+        "build",
+        "-O",
+        "1",
+        "--verified",
+        "--emit",
+        "metadata,runtime-bytecode",
+        "--out-dir",
+        out_dir.to_str().expect("out utf8"),
+        root.join("app").to_str().expect("app utf8"),
+    ]);
+    assert_eq!(exit_code, 0, "fe build --verified failed:\n{output}");
+    let metadata_path = out_dir.join("Foo.metadata.json");
+    let value: Value =
+        serde_json::from_str(&fs::read_to_string(&metadata_path).expect("read metadata"))
+            .expect("parse metadata");
+    assert_eq!(value["settings"]["optimizer"]["level"], "1");
+    assert_eq!(value["settings"]["optimizer"]["verified"], true);
+
+    let recon = tempdir().expect("recon tempdir");
+    let recon_out = recon.path().join("out");
+    let (output, exit_code) = run_fe_main(&[
+        "build",
+        "--from-metadata",
+        metadata_path.to_str().expect("metadata utf8"),
+        "--emit",
+        "runtime-bytecode",
+        "--out-dir",
+        recon_out.to_str().expect("out utf8"),
+    ]);
+    assert_eq!(exit_code, 0, "rebuild from metadata failed:\n{output}");
+    assert_eq!(
+        fs::read_to_string(out_dir.join("Foo.runtime.bin")).expect("read runtime.bin"),
+        fs::read_to_string(recon_out.join("Foo.runtime.bin")).expect("read rebuilt runtime.bin")
+    );
+
+    let (output, exit_code) = run_fe_main(&[
+        "build",
+        "-O",
+        "2",
+        "--verified",
+        root.join("app").to_str().expect("app utf8"),
+    ]);
+    assert_ne!(
+        exit_code, 0,
+        "fe build -O 2 --verified succeeded:\n{output}"
+    );
+    assert!(
+        output.contains("`--verified` requires optimization level 0, 1 or s"),
+        "expected the level error:\n{output}"
+    );
+}
+
+#[test]
 fn test_cli_build_from_metadata_warns_on_compiler_version_mismatch() {
     let temp = tempdir().expect("tempdir");
     let root = temp.path();

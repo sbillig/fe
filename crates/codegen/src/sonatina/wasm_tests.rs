@@ -93,8 +93,8 @@ pub fn emit_test_wasm(
     }
     remove_unreachable_functions(&module);
 
-    let mut compile =
-        Compile::new(module, WasmBackend::new()).with_opt_level(to_sonatina_opt_level(opt_level));
+    let mut compile = Compile::new(module, WasmBackend::new())
+        .with_profile(to_sonatina_opt_level(opt_level).profile());
     compile.optimize();
     ensure_module_sonatina_ir_valid(compile.module())?;
     let ir = emit_ir.then(|| ModuleWriter::new(compile.module()).dump_string());

@@ -42,7 +42,7 @@ use sonatina_codegen::Compile;
 #[cfg(any(feature = "cranelift", feature = "wasm"))]
 use sonatina_codegen::module_analysis::CallGraph;
 use sonatina_codegen::{
-    EvmCompile, OptLevel as SonatinaOptLevel,
+    EvmCompile, OptLevel as SonatinaOptLevel, Profile,
     machinst::vcode::{SectionCodeUnitId, VCodeInst},
     object::{
         OBSERVABILITY_SCHEMA_VERSION, ObjectArtifact, ObjectCompileError, PcAttribution,
@@ -80,8 +80,8 @@ use sonatina_verifier::{
 };
 
 use crate::{
-    OptLevel, TestMetadata, TestSuiteOutput, runtime_package::ensure_runtime_package_has_roots,
-    test_output::runtime_test_root_metadata,
+    OptLevel, Optimization, TestMetadata, TestSuiteOutput,
+    runtime_package::ensure_runtime_package_has_roots, test_output::runtime_test_root_metadata,
 };
 
 #[derive(Debug)]
@@ -309,9 +309,18 @@ fn to_sonatina_opt_level(opt_level: OptLevel) -> SonatinaOptLevel {
     }
 }
 
-fn evm_compile(module: Module, opt_level: OptLevel, emit_observability: bool) -> EvmCompile {
+fn sonatina_profile(optimization: Optimization) -> Profile {
+    let level = to_sonatina_opt_level(optimization.level);
+    if optimization.verified {
+        Profile::verified(level)
+    } else {
+        level.profile()
+    }
+}
+
+fn evm_compile(module: Module, optimization: Optimization, emit_observability: bool) -> EvmCompile {
     EvmCompile::new(module)
-        .with_opt_level(to_sonatina_opt_level(opt_level))
+        .with_profile(sonatina_profile(optimization))
         .with_symbol_table(emit_observability)
         .with_observability(emit_observability)
 }
@@ -355,7 +364,7 @@ fn compile_runtime_objects(
 ) -> Result<Vec<sonatina_codegen::object::ObjectArtifact>, LowerError> {
     let (artifacts, _, _) = compile_runtime_objects_with_postopt_trace(
         module,
-        opt_level,
+        opt_level.into(),
         emit_observability,
         None,
         false,
@@ -381,7 +390,7 @@ type CompiledModule = (
 
 fn compile_runtime_objects_with_postopt_trace(
     module: Module,
-    opt_level: OptLevel,
+    optimization: Optimization,
     emit_observability: bool,
     postopt_trace_owner: Option<&str>,
     capture_ir: bool,
@@ -389,7 +398,7 @@ fn compile_runtime_objects_with_postopt_trace(
     // The module as it is handed over, which the writer reads and `optimize()` is the first to change.
     let unoptimized = capture_ir.then(|| ModuleWriter::new(&module).dump_string());
     let mut compile =
-        evm_compile(module, opt_level, emit_observability).with_lowering_record(capture_ir);
+        evm_compile(module, optimization, emit_observability).with_lowering_record(capture_ir);
     debug_ensure_module_sonatina_ir_valid(compile.optimize())?;
     if emit_observability && let Some(owner) = postopt_trace_owner {
         stamp_postopt_instruction_provenance(owner, &mut compile);
@@ -1002,7 +1011,7 @@ pub fn emit_module_native_artifacts(
     remove_unreachable_functions(&module);
 
     let mut compile = Compile::new(module, CraneliftObjectBackend::new())
-        .with_opt_level(to_sonatina_opt_level(opt_level));
+        .with_profile(to_sonatina_opt_level(opt_level).profile());
     compile.optimize();
     debug_ensure_module_sonatina_ir_valid(compile.module())?;
     let ir = outputs
@@ -1480,12 +1489,13 @@ pub fn emit_runtime_package_sonatina_ir(
 pub fn emit_runtime_package_sonatina_ir_optimized(
     db: &DriverDataBase,
     package: &RuntimePackage<'_>,
-    opt_level: OptLevel,
+    optimization: impl Into<Optimization>,
 ) -> Result<String, LowerError> {
+    let optimization = optimization.into();
     ensure_runtime_package_has_roots(db, package, "Sonatina IR")?;
     let module = compile_runtime_package_sonatina(db, package)?;
     debug_ensure_module_sonatina_ir_valid(&module)?;
-    let mut compile = evm_compile(module, opt_level, false);
+    let mut compile = evm_compile(module, optimization, false);
     let optimized = compile.optimize();
     debug_ensure_module_sonatina_ir_valid(optimized)?;
     let mut writer = ModuleWriter::new(optimized);
@@ -1504,14 +1514,14 @@ pub fn emit_runtime_package_sonatina_ir_optimized(
 fn emit_runtime_package_sonatina_bytecode_with_options(
     db: &DriverDataBase,
     package: &RuntimePackage<'_>,
-    opt_level: OptLevel,
+    optimization: Optimization,
     emit_observability: bool,
 ) -> Result<BTreeMap<String, SonatinaContractBytecode>, LowerError> {
     ensure_runtime_package_has_roots(db, package, "Sonatina bytecode")?;
     let mut compiler = IsolatedObjectCompiler {
         db,
         package,
-        opt_level,
+        optimization,
         emit_observability,
         compiled: HashMap::new(),
         trace_owner: None,
@@ -1545,7 +1555,7 @@ fn emit_runtime_package_sonatina_bytecode_with_options(
 struct IsolatedObjectCompiler<'db, 'a> {
     db: &'db DriverDataBase,
     package: &'a RuntimePackage<'db>,
-    opt_level: OptLevel,
+    optimization: Optimization,
     emit_observability: bool,
     compiled: HashMap<String, ObjectArtifact>,
     trace_owner: Option<String>,
@@ -1631,7 +1641,8 @@ impl<'db> IsolatedObjectCompiler<'db, '_> {
                     .iter()
                     .map(|&index| (index, self.lower(&order[index].name)))
                     .collect();
-                let (opt_level, emit_observability) = (self.opt_level, self.emit_observability);
+                let (optimization, emit_observability) =
+                    (self.optimization, self.emit_observability);
                 let emit_sidecar = self.sidecars.is_some();
                 let compile = |(index, lowered): (usize, Result<LoweredObject, LowerError>)| {
                     (
@@ -1639,7 +1650,7 @@ impl<'db> IsolatedObjectCompiler<'db, '_> {
                         lowered.and_then(|lowered| {
                             compile_lowered_object(
                                 lowered,
-                                opt_level,
+                                optimization,
                                 emit_observability,
                                 emit_sidecar,
                             )
@@ -1790,7 +1801,7 @@ impl<'db> IsolatedObjectCompiler<'db, '_> {
 /// trace facts to its trace.
 fn compile_lowered_object(
     lowered: LoweredObject,
-    opt_level: OptLevel,
+    optimization: Optimization,
     emit_observability: bool,
     emit_sidecar: bool,
 ) -> Result<(ObjectArtifact, Option<ObjectTrace>, Option<SonatinaSidecar>), LowerError> {
@@ -1802,7 +1813,7 @@ fn compile_lowered_object(
     let owner = trace.as_ref().map(|(owner, _)| owner.as_str());
     let (artifacts, postopt, texts) = compile_runtime_objects_with_postopt_trace(
         module,
-        opt_level,
+        optimization,
         emit_observability,
         owner,
         emit_sidecar,
@@ -1815,7 +1826,7 @@ fn compile_lowered_object(
         .find(|artifact| artifact.object.0.as_str() == name)
         .ok_or_else(|| LowerError::Internal(format!("compiled object `{name}` not found")))?;
     let sidecar = texts
-        .map(|texts| SonatinaSidecar::new(texts, &name, &artifact))
+        .map(|texts| SonatinaSidecar::new(texts, &name, &sonatina_profile(optimization), &artifact))
         .transpose()?;
     Ok((artifact, trace, sidecar))
 }
@@ -1831,14 +1842,15 @@ pub(crate) struct TracedContractBytecode {
 pub(crate) fn emit_runtime_package_sonatina_bytecode_with_trace(
     db: &DriverDataBase,
     package: &RuntimePackage<'_>,
-    opt_level: OptLevel,
+    optimization: impl Into<Optimization>,
     trace_owner: &str,
 ) -> Result<BTreeMap<String, TracedContractBytecode>, LowerError> {
+    let optimization = optimization.into();
     ensure_runtime_package_has_roots(db, package, "Sonatina bytecode")?;
     let mut compiler = IsolatedObjectCompiler {
         db,
         package,
-        opt_level,
+        optimization,
         emit_observability: true,
         compiled: HashMap::new(),
         trace_owner: Some(trace_owner.to_string()),
@@ -1881,7 +1893,7 @@ fn emit_runtime_module_sonatina_bytecode_with_options(
     db: &DriverDataBase,
     package: &RuntimePackage<'_>,
     module: Module,
-    opt_level: OptLevel,
+    optimization: Optimization,
     emit_observability: bool,
     postopt_trace_owner: Option<&str>,
 ) -> Result<
@@ -1894,7 +1906,7 @@ fn emit_runtime_module_sonatina_bytecode_with_options(
     ensure_module_sonatina_ir_valid(&module)?;
     let (artifacts, postopt_trace_facts, _) = compile_runtime_objects_with_postopt_trace(
         module,
-        opt_level,
+        optimization,
         emit_observability,
         postopt_trace_owner,
         false,
@@ -2037,17 +2049,19 @@ fn root_contract_bytecode<'db>(
 pub fn emit_runtime_package_sonatina_bytecode(
     db: &DriverDataBase,
     package: &RuntimePackage<'_>,
-    opt_level: OptLevel,
+    optimization: impl Into<Optimization>,
 ) -> Result<BTreeMap<String, SonatinaContractBytecode>, LowerError> {
-    emit_runtime_package_sonatina_bytecode_with_options(db, package, opt_level, false)
+    let optimization = optimization.into();
+    emit_runtime_package_sonatina_bytecode_with_options(db, package, optimization, false)
 }
 
 pub fn emit_runtime_package_sonatina_bytecode_with_observability(
     db: &DriverDataBase,
     package: &RuntimePackage<'_>,
-    opt_level: OptLevel,
+    optimization: impl Into<Optimization>,
 ) -> Result<BTreeMap<String, SonatinaContractBytecode>, LowerError> {
-    emit_runtime_package_sonatina_bytecode_with_options(db, package, opt_level, true)
+    let optimization = optimization.into();
+    emit_runtime_package_sonatina_bytecode_with_options(db, package, optimization, true)
 }
 
 pub fn emit_module_sonatina_ir(
@@ -2061,12 +2075,13 @@ pub fn emit_module_sonatina_ir(
 pub fn emit_module_sonatina_ir_optimized(
     db: &DriverDataBase,
     top_mod: TopLevelMod<'_>,
-    opt_level: OptLevel,
+    optimization: impl Into<Optimization>,
     contract: Option<&str>,
 ) -> Result<String, LowerError> {
+    let optimization = optimization.into();
     let package = build_runtime_package(db, top_mod)?;
     let package = select_runtime_package_contract(db, package, contract)?;
-    emit_runtime_package_sonatina_ir_optimized(db, &package, opt_level)
+    emit_runtime_package_sonatina_ir_optimized(db, &package, optimization)
 }
 
 pub fn emit_ingot_sonatina_ir(db: &DriverDataBase, ingot: Ingot<'_>) -> Result<String, LowerError> {
@@ -2090,13 +2105,16 @@ pub fn emit_ingot_sonatina_ir(db: &DriverDataBase, ingot: Ingot<'_>) -> Result<S
 pub fn emit_ingot_sonatina_ir_optimized(
     db: &DriverDataBase,
     ingot: Ingot<'_>,
-    opt_level: OptLevel,
+    optimization: impl Into<Optimization>,
     contract: Option<&str>,
 ) -> Result<String, LowerError> {
+    let optimization = optimization.into();
     let mut modules = Vec::new();
     for package in select_ingot_runtime_packages(db, ingot, contract)? {
         modules.push(emit_runtime_package_sonatina_ir_optimized(
-            db, &package, opt_level,
+            db,
+            &package,
+            optimization,
         )?);
     }
     if modules.is_empty() {
@@ -2121,47 +2139,51 @@ pub fn validate_module_sonatina_ir(
 pub fn emit_module_sonatina_bytecode(
     db: &DriverDataBase,
     top_mod: TopLevelMod<'_>,
-    opt_level: OptLevel,
+    optimization: impl Into<Optimization>,
     contract: Option<&str>,
 ) -> Result<BTreeMap<String, SonatinaContractBytecode>, LowerError> {
+    let optimization = optimization.into();
     let package = build_runtime_package(db, top_mod)?;
     let package = select_runtime_package_contract(db, package, contract)?;
-    emit_runtime_package_sonatina_bytecode(db, &package, opt_level)
+    emit_runtime_package_sonatina_bytecode(db, &package, optimization)
 }
 
 pub fn emit_module_sonatina_bytecode_with_observability(
     db: &DriverDataBase,
     top_mod: TopLevelMod<'_>,
-    opt_level: OptLevel,
+    optimization: impl Into<Optimization>,
     contract: Option<&str>,
 ) -> Result<BTreeMap<String, SonatinaContractBytecode>, LowerError> {
+    let optimization = optimization.into();
     let package = build_runtime_package(db, top_mod)?;
     let package = select_runtime_package_contract(db, package, contract)?;
-    emit_runtime_package_sonatina_bytecode_with_observability(db, &package, opt_level)
+    emit_runtime_package_sonatina_bytecode_with_observability(db, &package, optimization)
 }
 
 pub fn emit_ingot_sonatina_bytecode(
     db: &DriverDataBase,
     ingot: Ingot<'_>,
-    opt_level: OptLevel,
+    optimization: impl Into<Optimization>,
     contract: Option<&str>,
 ) -> Result<BTreeMap<String, SonatinaContractBytecode>, LowerError> {
-    emit_ingot_sonatina_bytecode_with_options(db, ingot, opt_level, contract, false)
+    let optimization = optimization.into();
+    emit_ingot_sonatina_bytecode_with_options(db, ingot, optimization, contract, false)
 }
 
 pub fn emit_ingot_sonatina_bytecode_with_observability(
     db: &DriverDataBase,
     ingot: Ingot<'_>,
-    opt_level: OptLevel,
+    optimization: impl Into<Optimization>,
     contract: Option<&str>,
 ) -> Result<BTreeMap<String, SonatinaContractBytecode>, LowerError> {
-    emit_ingot_sonatina_bytecode_with_options(db, ingot, opt_level, contract, true)
+    let optimization = optimization.into();
+    emit_ingot_sonatina_bytecode_with_options(db, ingot, optimization, contract, true)
 }
 
 fn emit_ingot_sonatina_bytecode_with_options(
     db: &DriverDataBase,
     ingot: Ingot<'_>,
-    opt_level: OptLevel,
+    optimization: Optimization,
     contract: Option<&str>,
     emit_observability: bool,
 ) -> Result<BTreeMap<String, SonatinaContractBytecode>, LowerError> {
@@ -2170,7 +2192,7 @@ fn emit_ingot_sonatina_bytecode_with_options(
         for (name, bytecode) in emit_runtime_package_sonatina_bytecode_with_options(
             db,
             &package,
-            opt_level,
+            optimization,
             emit_observability,
         )? {
             if outputs.insert(name.clone(), bytecode).is_some() {
@@ -2195,10 +2217,11 @@ fn emit_ingot_sonatina_bytecode_with_options(
 pub fn emit_test_suite_sonatina(
     db: &DriverDataBase,
     top_mods: &[TopLevelMod<'_>],
-    opt_level: OptLevel,
+    optimization: impl Into<Optimization>,
     options: SonatinaTestOptions,
     filter: Option<&str>,
 ) -> Result<Option<TestSuiteOutput>, LowerError> {
+    let optimization = optimization.into();
     let package = build_test_runtime_package(db, top_mods, filter)?;
     let Some(&object) = package.root_objects(db).first() else {
         return Ok(None);
@@ -2236,7 +2259,7 @@ pub fn emit_test_suite_sonatina(
     let mut compiler = IsolatedObjectCompiler {
         db,
         package: &package,
-        opt_level,
+        optimization,
         emit_observability: options.emit_observability,
         compiled: HashMap::new(),
         trace_owner: None,
@@ -2345,7 +2368,7 @@ mod tests {
                 .expect("native pointer fixture should lower");
         remove_unreachable_functions(&module);
         let mut compile = Compile::new(module, CraneliftObjectBackend::new())
-            .with_opt_level(SonatinaOptLevel::O0);
+            .with_profile(SonatinaOptLevel::O0.profile());
         compile.optimize();
         ensure_module_sonatina_ir_valid(compile.module()).expect("native IR should verify");
         let ir = ModuleWriter::new(compile.module()).dump_string();
@@ -2664,6 +2687,18 @@ pub fn replace(_ ptr: *u8, _ value: u32) -> u32 {
         assert_eq!(to_sonatina_opt_level(OptLevel::O1), SonatinaOptLevel::O1);
         assert_eq!(to_sonatina_opt_level(OptLevel::Os), SonatinaOptLevel::Os);
         assert_eq!(to_sonatina_opt_level(OptLevel::O2), SonatinaOptLevel::O2);
+    }
+
+    #[test]
+    fn verified_builds_compile_at_the_verified_profile() {
+        let name =
+            |level, verified| sonatina_profile(Optimization::new(level, verified).unwrap()).name;
+        assert_eq!(name(OptLevel::O1, true), "verified");
+        assert_eq!(name(OptLevel::Os, true), "verified");
+        assert_eq!(name(OptLevel::O1, false), "O1");
+        // `-O0` is verified as it is.
+        assert_eq!(name(OptLevel::O0, true), "O0");
+        assert!(Optimization::new(OptLevel::O2, true).is_err());
     }
 
     #[test]

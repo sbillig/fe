@@ -440,7 +440,7 @@ fn deploy_with_body<'db>(
         db,
         &package,
         lowerer.finish().0,
-        opt,
+        opt.into(),
         false,
         None,
     )
@@ -1088,7 +1088,7 @@ pub contract UninhabitedContract {
             &db,
             &package,
             lowerer.finish().0,
-            opt,
+            opt.into(),
             false,
             None,
         )
@@ -1250,7 +1250,7 @@ pub contract Contract {
             &db,
             &package,
             lowerer.finish().0,
-            opt,
+            opt.into(),
             false,
             None,
         )

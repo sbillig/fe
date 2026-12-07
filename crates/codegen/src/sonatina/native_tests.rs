@@ -85,7 +85,7 @@ pub fn emit_test_suite_native(
     }
     remove_unreachable_functions(&module);
     let mut compile = Compile::new(module, CraneliftObjectBackend::new())
-        .with_opt_level(to_sonatina_opt_level(opt_level));
+        .with_profile(to_sonatina_opt_level(opt_level).profile());
     compile.optimize();
     debug_ensure_module_sonatina_ir_valid(compile.module())?;
     let ir = emit_ir.then(|| ModuleWriter::new(compile.module()).dump_string());

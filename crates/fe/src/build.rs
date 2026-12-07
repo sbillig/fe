@@ -7,7 +7,9 @@ use std::{
 };
 
 use camino::{Utf8Path, Utf8PathBuf};
-use codegen::{LowerError, OptLevel, SonatinaContractBytecode, SonatinaSidecar};
+#[cfg(any(feature = "cranelift", feature = "wasm"))]
+use codegen::OptLevel;
+use codegen::{LowerError, Optimization, SonatinaContractBytecode, SonatinaSidecar};
 #[cfg(feature = "sp1")]
 use common::cache::cache_dir;
 #[cfg(feature = "cranelift")]
@@ -155,6 +157,7 @@ fn validate_build_request(
     emit: EmitSelection<'_>,
     link: NativeLink<'_>,
     wasm_stack_size: Option<u32>,
+    verified: bool,
 ) -> Result<(), String> {
     #[cfg(not(feature = "sp1"))]
     let _ = ingot;
@@ -175,6 +178,9 @@ fn validate_build_request(
     }
     if wasm_stack_size.is_some() && !backend.is_wasm() {
         return Err("`--wasm-stack-size` requires `--backend wasm`".to_string());
+    }
+    if verified && !matches!(backend, BuildBackend::Sonatina) {
+        return Err("`--verified` requires `--backend sonatina`".to_string());
     }
     // The spec IR records the hashes of the EVM bytecode the same run compiles.
     if emit.spec_ir.is_some() && !matches!(backend, BuildBackend::Sonatina) {
@@ -271,7 +277,7 @@ fn write_build_manifest(
     force_standalone: bool,
     contract: Option<&str>,
     backend: BuildBackend,
-    opt_level: OptLevel,
+    optimization: Optimization,
     emit: EmitSelection<'_>,
     out_dir: Option<&Utf8PathBuf>,
     has_errors: bool,
@@ -283,7 +289,8 @@ fn write_build_manifest(
     out.push_str(&format!("standalone: {force_standalone}\n"));
     out.push_str(&format!("contract: {}\n", contract.unwrap_or("<all>")));
     out.push_str(&format!("backend: {}\n", backend.name()));
-    out.push_str(&format!("opt_level: {opt_level}\n"));
+    out.push_str(&format!("opt_level: {}\n", optimization.level));
+    out.push_str(&format!("verified: {}\n", optimization.verified));
     out.push_str(&format!("emit: {}\n", describe_emit_selection(emit)));
     out.push_str(&format!(
         "out_dir: {}\n",
@@ -314,7 +321,7 @@ pub fn build(
     force_standalone: bool,
     contract: Option<&str>,
     backend: BuildBackend,
-    opt_level: OptLevel,
+    optimization: Optimization,
     emit: &[BuildEmit],
     link: NativeLink<'_>,
     spec_ir_library: Option<&Utf8Path>,
@@ -331,8 +338,15 @@ pub fn build(
     }
     let spec_ir = SpecIrOutput::new(spec_ir_library);
     let emit = EmitSelection::from_requested(emit, &spec_ir);
-    if let Err(err) = validate_build_request(backend, ingot, contract, emit, link, wasm_stack_size)
-    {
+    if let Err(err) = validate_build_request(
+        backend,
+        ingot,
+        contract,
+        emit,
+        link,
+        wasm_stack_size,
+        optimization.verified,
+    ) {
         eprintln!("Error: {err}");
         std::process::exit(1);
     }
@@ -395,7 +409,7 @@ pub fn build(
                         force_standalone,
                         contract,
                         backend,
-                        opt_level,
+                        optimization,
                         emit,
                         out_dir,
                         has_errors,
@@ -433,7 +447,7 @@ pub fn build(
             ingot,
             contract,
             backend,
-            opt_level,
+            optimization,
             emit,
             link,
             wasm_stack_size,
@@ -452,7 +466,7 @@ pub fn build(
             contract,
             None,
             backend,
-            opt_level,
+            optimization,
             emit,
             link,
             wasm_stack_size,
@@ -472,7 +486,7 @@ pub fn build(
                 force_standalone,
                 contract,
                 backend,
-                opt_level,
+                optimization,
                 emit,
                 out_dir,
                 had_errors,
@@ -499,10 +513,12 @@ pub fn build(
 /// input instead of a source tree. Reads the metadata (from a file, or stdin
 /// for `-`), materializes the recorded project into a temporary directory,
 /// and runs the normal ingot build on it. Exits the process on failure.
+#[allow(clippy::too_many_arguments)]
 pub fn build_from_metadata(
     input: &Utf8Path,
     contract: Option<&str>,
     optimize: Option<&str>,
+    verified: bool,
     emit: &[BuildEmit],
     out_dir: Option<&Utf8PathBuf>,
     profile: &str,
@@ -511,9 +527,15 @@ pub fn build_from_metadata(
     let backend = BuildBackend::Sonatina;
     let spec_ir = SpecIrOutput::new(None);
     let emit = EmitSelection::from_requested(emit, &spec_ir);
-    if let Err(err) =
-        validate_build_request(backend, None, contract, emit, NativeLink::default(), None)
-    {
+    if let Err(err) = validate_build_request(
+        backend,
+        None,
+        contract,
+        emit,
+        NativeLink::default(),
+        None,
+        verified,
+    ) {
         eprintln!("Error: {err}");
         std::process::exit(1);
     }
@@ -566,8 +588,19 @@ pub fn build_from_metadata(
         (None, Some(recorded)) => recorded,
         (None, None) => "1",
     };
-    let opt_level: OptLevel = match level.parse() {
-        Ok(level) => level,
+    // The metadata's verified profile is the default; `--verified` asks for it.
+    let recorded_verified = metadata["settings"]["optimizer"]["verified"].as_bool() == Some(true);
+    if verified && !recorded_verified {
+        eprintln!(
+            "Warning: --verified overrides the metadata, which records no verified profile; \
+             the rebuilt bytecode will not match the verified artifact"
+        );
+    }
+    let optimization = match level
+        .parse()
+        .and_then(|level| Optimization::new(level, verified || recorded_verified))
+    {
+        Ok(optimization) => optimization,
         Err(err) => {
             eprintln!("Error: {err}");
             std::process::exit(1);
@@ -647,7 +680,7 @@ pub fn build_from_metadata(
         contract.as_deref(),
         target_source.as_deref(),
         backend,
-        opt_level,
+        optimization,
         emit,
         NativeLink::default(),
         None,
@@ -668,7 +701,7 @@ fn build_file(
     ingot: Option<&str>,
     contract: Option<&str>,
     backend: BuildBackend,
-    opt_level: OptLevel,
+    optimization: Optimization,
     emit: EmitSelection<'_>,
     link: NativeLink<'_>,
     wasm_stack_size: Option<u32>,
@@ -744,7 +777,7 @@ fn build_file(
         top_mod,
         contract,
         backend,
-        opt_level,
+        optimization,
         emit,
         link,
         wasm_stack_size,
@@ -765,7 +798,7 @@ fn build_directory(
     contract: Option<&str>,
     target_source: Option<&str>,
     backend: BuildBackend,
-    opt_level: OptLevel,
+    optimization: Optimization,
     emit: EmitSelection<'_>,
     link: NativeLink<'_>,
     wasm_stack_size: Option<u32>,
@@ -817,7 +850,7 @@ fn build_directory(
             ingot,
             contract,
             backend,
-            opt_level,
+            optimization,
             emit,
             link,
             wasm_stack_size,
@@ -850,7 +883,7 @@ fn build_directory(
                 contract,
                 target_source,
                 backend,
-                opt_level,
+                optimization,
                 emit,
                 link,
                 wasm_stack_size,
@@ -873,7 +906,7 @@ fn build_workspace(
     ingot: Option<&str>,
     contract: Option<&str>,
     backend: BuildBackend,
-    opt_level: OptLevel,
+    optimization: Optimization,
     emit: EmitSelection<'_>,
     link: NativeLink<'_>,
     wasm_stack_size: Option<u32>,
@@ -970,7 +1003,7 @@ fn build_workspace(
                 None,
                 None,
                 backend,
-                opt_level,
+                optimization,
                 emit,
                 link,
                 wasm_stack_size,
@@ -1056,7 +1089,7 @@ fn build_workspace(
                     Some(contract),
                     None,
                     backend,
-                    opt_level,
+                    optimization,
                     emit,
                     link,
                     wasm_stack_size,
@@ -1112,7 +1145,7 @@ fn build_workspace(
             None,
             None,
             backend,
-            opt_level,
+            optimization,
             emit,
             link,
             wasm_stack_size,
@@ -1330,7 +1363,7 @@ fn build_ingot_url(
     contract: Option<&str>,
     target_source: Option<&str>,
     backend: BuildBackend,
-    opt_level: OptLevel,
+    optimization: Optimization,
     emit: EmitSelection<'_>,
     link: NativeLink<'_>,
     wasm_stack_size: Option<u32>,
@@ -1379,7 +1412,7 @@ fn build_ingot_url(
             ingot.root_mod(db),
             None,
             backend,
-            opt_level,
+            optimization,
             emit,
             link,
             wasm_stack_size,
@@ -1399,7 +1432,7 @@ fn build_ingot_url(
         ingot,
         contract,
         target_source,
-        opt_level,
+        optimization,
         emit,
         out_dir,
         ir_out_dir.as_ref().map_or(out_dir, Utf8PathBuf::as_path),
@@ -1415,7 +1448,7 @@ fn build_ingot(
     ingot: hir::Ingot<'_>,
     contract: Option<&str>,
     target_source: Option<&str>,
-    opt_level: OptLevel,
+    optimization: Optimization,
     emit: EmitSelection<'_>,
     out_dir: &Utf8Path,
     ir_out_dir: &Utf8Path,
@@ -1492,9 +1525,11 @@ fn build_ingot(
         if emit.ir {
             let ir = match target_mod {
                 Some(top_mod) => {
-                    codegen::emit_module_sonatina_ir_optimized(db, top_mod, opt_level, contract)
+                    codegen::emit_module_sonatina_ir_optimized(db, top_mod, optimization, contract)
                 }
-                None => codegen::emit_ingot_sonatina_ir_optimized(db, ingot, opt_level, contract),
+                None => {
+                    codegen::emit_ingot_sonatina_ir_optimized(db, ingot, optimization, contract)
+                }
             };
             let ir = match ir {
                 Ok(ir) => ir,
@@ -1513,16 +1548,22 @@ fn build_ingot(
         if emit.writes_any_bytecode() || emit.spec_ir.is_some() {
             let bytecode = match (target_mod, emit.sizes) {
                 (Some(top_mod), false) => {
-                    codegen::emit_module_sonatina_bytecode(db, top_mod, opt_level, contract)
+                    codegen::emit_module_sonatina_bytecode(db, top_mod, optimization, contract)
                 }
                 (Some(top_mod), true) => codegen::emit_module_sonatina_bytecode_with_observability(
-                    db, top_mod, opt_level, contract,
+                    db,
+                    top_mod,
+                    optimization,
+                    contract,
                 ),
                 (None, false) => {
-                    codegen::emit_ingot_sonatina_bytecode(db, ingot, opt_level, contract)
+                    codegen::emit_ingot_sonatina_bytecode(db, ingot, optimization, contract)
                 }
                 (None, true) => codegen::emit_ingot_sonatina_bytecode_with_observability(
-                    db, ingot, opt_level, contract,
+                    db,
+                    ingot,
+                    optimization,
+                    contract,
                 ),
             };
             let bytecode = match bytecode {
@@ -1547,7 +1588,7 @@ fn build_ingot(
                     ingot,
                     &names_to_build,
                     &bytecode,
-                    opt_level,
+                    optimization,
                     out_dir,
                     report_dir,
                 );
@@ -1558,9 +1599,9 @@ fn build_ingot(
     if emit.sidecar {
         let sidecars = match target_mod {
             Some(top_mod) => {
-                codegen::emit_module_sonatina_sidecar(db, top_mod, opt_level, contract)
+                codegen::emit_module_sonatina_sidecar(db, top_mod, optimization, contract)
             }
-            None => codegen::emit_ingot_sonatina_sidecar(db, ingot, opt_level, contract),
+            None => codegen::emit_ingot_sonatina_sidecar(db, ingot, optimization, contract),
         };
         had_errors |= write_sidecar_artifacts(&names_to_build, sidecars, out_dir, report_dir);
     }
@@ -1570,8 +1611,14 @@ fn build_ingot(
     }
 
     if emit.metadata {
-        had_errors |=
-            write_metadata_artifacts(db, ingot, &names_to_build, opt_level, out_dir, report_dir);
+        had_errors |= write_metadata_artifacts(
+            db,
+            ingot,
+            &names_to_build,
+            optimization,
+            out_dir,
+            report_dir,
+        );
     }
 
     BuildSummary { had_errors }
@@ -1583,7 +1630,7 @@ fn build_top_mod(
     top_mod: TopLevelMod<'_>,
     contract: Option<&str>,
     backend: BuildBackend,
-    opt_level: OptLevel,
+    optimization: Optimization,
     emit: EmitSelection<'_>,
     link: NativeLink<'_>,
     wasm_stack_size: Option<u32>,
@@ -1603,7 +1650,7 @@ fn build_top_mod(
         return build_native_top_mod(
             db,
             top_mod,
-            opt_level,
+            optimization.level,
             emit,
             link,
             out_dir,
@@ -1617,7 +1664,7 @@ fn build_top_mod(
         let result = build_sp1_top_mod(
             db,
             top_mod,
-            opt_level,
+            optimization.level,
             emit,
             out_dir,
             ir_file_stem,
@@ -1636,7 +1683,7 @@ fn build_top_mod(
         let result = build_wasm_top_mod(
             db,
             top_mod,
-            opt_level,
+            optimization.level,
             emit,
             wasm_stack_size,
             out_dir,
@@ -1689,7 +1736,10 @@ fn build_top_mod(
     if emit.ir || emit.writes_any_bytecode() || emit.spec_ir.is_some() {
         if emit.ir {
             let ir = match codegen::emit_module_sonatina_ir_optimized(
-                db, top_mod, opt_level, contract,
+                db,
+                top_mod,
+                optimization,
+                contract,
             ) {
                 Ok(ir) => ir,
                 Err(err) => {
@@ -1707,10 +1757,13 @@ fn build_top_mod(
         if emit.writes_any_bytecode() || emit.spec_ir.is_some() {
             let bytecode = if emit.sizes {
                 codegen::emit_module_sonatina_bytecode_with_observability(
-                    db, top_mod, opt_level, contract,
+                    db,
+                    top_mod,
+                    optimization,
+                    contract,
                 )
             } else {
-                codegen::emit_module_sonatina_bytecode(db, top_mod, opt_level, contract)
+                codegen::emit_module_sonatina_bytecode(db, top_mod, optimization, contract)
             };
             let bytecode = match bytecode {
                 Ok(bytecode) => bytecode,
@@ -1734,7 +1787,7 @@ fn build_top_mod(
                     top_mod.ingot(db),
                     &names_to_build,
                     &bytecode,
-                    opt_level,
+                    optimization,
                     out_dir,
                     report_dir,
                 );
@@ -1743,7 +1796,7 @@ fn build_top_mod(
     }
 
     if emit.sidecar {
-        let sidecars = codegen::emit_module_sonatina_sidecar(db, top_mod, opt_level, contract);
+        let sidecars = codegen::emit_module_sonatina_sidecar(db, top_mod, optimization, contract);
         had_errors |= write_sidecar_artifacts(&names_to_build, sidecars, out_dir, report_dir);
     }
 
@@ -1754,8 +1807,14 @@ fn build_top_mod(
 
     if emit.metadata {
         let ingot = top_mod.ingot(db);
-        had_errors |=
-            write_metadata_artifacts(db, ingot, &names_to_build, opt_level, out_dir, report_dir);
+        had_errors |= write_metadata_artifacts(
+            db,
+            ingot,
+            &names_to_build,
+            optimization,
+            out_dir,
+            report_dir,
+        );
     }
 
     BuildSummary { had_errors }
@@ -2444,7 +2503,7 @@ impl<'db> BuildRecord<'db> {
         &self,
         source_path: &str,
         path_in_file: &str,
-        opt_level: OptLevel,
+        optimization: Optimization,
     ) -> serde_json::Value {
         // The source file and the contract's path in it, which identify the
         // contract wherever the file is built.
@@ -2453,9 +2512,14 @@ impl<'db> BuildRecord<'db> {
             source_path.to_string(),
             serde_json::Value::String(path_in_file.to_string()),
         );
+        // The verified profile is recorded where it is chosen.
+        let mut optimizer = serde_json::json!({ "level": optimization.level.to_string() });
+        if optimization.verified {
+            optimizer["verified"] = true.into();
+        }
         serde_json::json!({
             "compilationTarget": serde_json::Value::Object(compilation_target),
-            "optimizer": { "level": opt_level.to_string() },
+            "optimizer": optimizer,
             "arithmetic": self.root_arithmetic,
             "dependencyArithmetic": self.root_dep_arithmetic,
             "evmVersion": "osaka",
@@ -2498,7 +2562,7 @@ fn write_metadata_artifacts(
     db: &DriverDataBase,
     ingot: hir::Ingot<'_>,
     names_to_build: &[String],
-    opt_level: OptLevel,
+    optimization: Optimization,
     out_dir: &Utf8Path,
     report_dir: Option<&Utf8Path>,
 ) -> bool {
@@ -2548,7 +2612,7 @@ fn write_metadata_artifacts(
             "language": "Fe",
             "compiler": compiler.clone(),
             "sources": serde_json::Value::Object(sources_obj.clone()),
-            "settings": record.settings(source_path, &declared.path_in_file, opt_level),
+            "settings": record.settings(source_path, &declared.path_in_file, optimization),
             "output": { "abi": abi_value },
         });
 
@@ -2621,7 +2685,7 @@ impl SpecIrOutput {
         ingot: hir::Ingot<'_>,
         names_to_build: &[String],
         bytecode: &BTreeMap<String, SonatinaContractBytecode>,
-        opt_level: OptLevel,
+        optimization: Optimization,
         out_dir: &Utf8Path,
         report_dir: Option<&Utf8Path>,
     ) -> bool {
@@ -2703,7 +2767,7 @@ impl SpecIrOutput {
                     continue;
                 }
             };
-            let mut settings = record.settings(source_path, &declared.path_in_file, opt_level);
+            let mut settings = record.settings(source_path, &declared.path_in_file, optimization);
             settings["backend"] = "sonatina".into();
             let mut file = ir.contract;
             file["provenance"] = serde_json::json!({

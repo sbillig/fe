@@ -66,7 +66,8 @@ use hir::hir_def::TopLevelMod;
 use mir::{RuntimePackage, build_runtime_package};
 use serde::Serialize;
 use sonatina_codegen::{
-    isa::evm::LateCleanupProfile,
+    OptLevel as SonatinaOptLevel, Profile,
+    isa::evm::{ImmediateMaterializationMode, LateCleanupProfile},
     object::{
         ObjectArtifact,
         lowering::{
@@ -76,6 +77,8 @@ use sonatina_codegen::{
             StableLowering, StackSlot, StepFacts, StepKind, StoreRemoval, WordRange,
         },
     },
+    optim::{PassOptions, Pipeline, Step, inliner::InlinerConfig},
+    stackalloc::StackifySearchProfile,
 };
 use sonatina_ir::{BlockId, Immediate};
 
@@ -83,20 +86,286 @@ use super::{
     IsolatedObjectCompiler, LowerError, ModuleTexts, select_ingot_runtime_packages,
     select_runtime_package_contract,
 };
-use crate::{OptLevel, runtime_package::ensure_runtime_package_has_roots};
+use crate::{Optimization, runtime_package::ensure_runtime_package_has_roots};
 
 /// The version of the sidecar format, raised with each change to it.
-pub const SIDECAR_VERSION: u32 = 13;
+pub const SIDECAR_VERSION: u32 = 14;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SonatinaSidecar {
     pub version: u32,
     pub object: String,
+    /// The profile Sonatina compiled the object at.
+    pub profile: SidecarProfile,
     /// The module the backend compiled, after optimization, in Sonatina's text format.
     pub ir: String,
     /// The module as Fe hands it to Sonatina, before the optimizer runs, in the same format.
     pub ir_unoptimized: String,
     pub sections: Vec<SidecarSection>,
+}
+
+/// Sonatina's `Profile`, whole: what the module optimizer and the EVM backend ran.
+#[derive(Debug, Clone, Serialize)]
+pub struct SidecarProfile {
+    /// `O0`, `O1`, `Os` or `O2` for a level's profile, `verified` for the verified profile.
+    pub name: &'static str,
+    /// `O0`, `O1`, `Os` or `O2`.
+    pub level: &'static str,
+    pub module: SidecarModuleSchedule,
+    pub passes: SidecarPassOptions,
+    /// `off`, `speed` or `size`.
+    pub late_cleanup: &'static str,
+    /// `fast`, `greedy_wide` or `exact`.
+    pub stackify_search: &'static str,
+    /// `gas`, `balanced` or `size`.
+    pub immediates: &'static str,
+    pub constref_specialization: bool,
+    pub object_combine: bool,
+    pub object_abi_cleanup: bool,
+    pub aggregate_cleanup: bool,
+    pub post_legalize_cfg_cleanup: bool,
+    pub raw_memory_cleanup: bool,
+    pub malloc_promotion: bool,
+    pub free_ptr_restore: bool,
+    pub machine_round: bool,
+    pub fallthrough_layout: bool,
+    pub late_block_merge: bool,
+    pub section_merge: bool,
+}
+
+/// The module optimizer's schedule (Sonatina `Pipeline`).
+#[derive(Debug, Clone, Serialize)]
+pub struct SidecarModuleSchedule {
+    /// The steps in the order they run.
+    pub steps: Vec<SidecarModuleStep>,
+    /// The configuration of every `inline` step (Sonatina `InlinerConfig`).
+    pub inliner: SidecarInliner,
+    pub keep_tail_callee_args: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SidecarModuleStep {
+    /// `inline`, `func_passes`, `dead_arg_elim`, `promote_object_args` or `dead_func_elim`.
+    pub kind: &'static str,
+    /// The passes of a `func_passes` step in order, by Sonatina's pass names; empty for the others.
+    pub passes: Vec<&'static str>,
+}
+
+/// What the function passes may assume and forward (Sonatina `PassOptions`).
+#[derive(Debug, Clone, Serialize)]
+pub struct SidecarPassOptions {
+    pub return_data_size_bound: bool,
+    pub storage_forwarding: bool,
+}
+
+/// Sonatina's `InlinerConfig`, field for field.
+#[derive(Debug, Clone, Serialize)]
+pub struct SidecarInliner {
+    pub enable_noop: bool,
+    pub enable_return_alias: bool,
+    pub enable_wrapper_rewrite: bool,
+    pub enable_single_block_splice: bool,
+    pub splice_max_insts: usize,
+    pub splice_require_pure: bool,
+    pub enable_full_inliner: bool,
+    pub max_inlinee_blocks: usize,
+    pub max_inlinee_insts: usize,
+    pub free_casts: bool,
+    pub max_growth_per_caller: usize,
+    pub max_total_growth: usize,
+    pub max_inline_depth: usize,
+    pub allow_inline_recursive: bool,
+    pub call_site_insts: usize,
+    pub max_single_use_caller_insts: usize,
+    pub inline_threshold: i32,
+    pub inline_threshold_cold: i32,
+    pub small_function_block_limit: usize,
+    pub small_function_inst_limit: usize,
+    pub small_function_bonus: i32,
+    pub callsite_known_arg_use_bonus: i32,
+    pub callsite_known_arg_bonus_cap: i32,
+    pub single_use_bonus: i32,
+    pub leaf_bonus: i32,
+    pub call_overhead_bonus: i32,
+    pub call_return_overhead_bonus: i32,
+    pub call_arg_shuffle_bonus: i32,
+    pub call_result_shuffle_bonus: i32,
+    pub loop_call_overhead_scale: i32,
+    pub duplicated_block_penalty: i32,
+    pub multi_use_inst_free_allowance: usize,
+    pub multi_use_excess_inst_penalty: i32,
+    pub loop_penalty: i32,
+    pub scalarization_bonus_cap: i32,
+    pub scalarization_helper_cluster_bonus: i32,
+}
+
+// Each conversion takes its source apart field by field, so that a field Sonatina adds fails to
+// compile here until the sidecar records it.
+impl From<&Profile> for SidecarProfile {
+    fn from(profile: &Profile) -> Self {
+        let Profile {
+            name,
+            level,
+            module,
+            passes,
+            late_cleanup,
+            stackify_search,
+            immediates,
+            constref_specialization,
+            object_combine,
+            object_abi_cleanup,
+            aggregate_cleanup,
+            post_legalize_cfg_cleanup,
+            raw_memory_cleanup,
+            malloc_promotion,
+            free_ptr_restore,
+            machine_round,
+            fallthrough_layout,
+            late_block_merge,
+            section_merge,
+        } = profile;
+        let PassOptions {
+            return_data_size_bound,
+            storage_forwarding,
+        } = *passes;
+        Self {
+            name,
+            level: match level {
+                SonatinaOptLevel::O0 => "O0",
+                SonatinaOptLevel::O1 => "O1",
+                SonatinaOptLevel::Os => "Os",
+                SonatinaOptLevel::O2 => "O2",
+            },
+            module: module.into(),
+            passes: SidecarPassOptions {
+                return_data_size_bound,
+                storage_forwarding,
+            },
+            late_cleanup: profile_name(*late_cleanup),
+            stackify_search: match stackify_search {
+                StackifySearchProfile::Fast => "fast",
+                StackifySearchProfile::GreedyWide => "greedy_wide",
+                StackifySearchProfile::Exact => "exact",
+            },
+            immediates: match immediates {
+                ImmediateMaterializationMode::Gas => "gas",
+                ImmediateMaterializationMode::Balanced => "balanced",
+                ImmediateMaterializationMode::Size => "size",
+            },
+            constref_specialization: *constref_specialization,
+            object_combine: *object_combine,
+            object_abi_cleanup: *object_abi_cleanup,
+            aggregate_cleanup: *aggregate_cleanup,
+            post_legalize_cfg_cleanup: *post_legalize_cfg_cleanup,
+            raw_memory_cleanup: *raw_memory_cleanup,
+            malloc_promotion: *malloc_promotion,
+            free_ptr_restore: *free_ptr_restore,
+            machine_round: *machine_round,
+            fallthrough_layout: *fallthrough_layout,
+            late_block_merge: *late_block_merge,
+            section_merge: *section_merge,
+        }
+    }
+}
+
+impl From<&Pipeline> for SidecarModuleSchedule {
+    fn from(pipeline: &Pipeline) -> Self {
+        let InlinerConfig {
+            enable_noop,
+            enable_return_alias,
+            enable_wrapper_rewrite,
+            enable_single_block_splice,
+            splice_max_insts,
+            splice_require_pure,
+            enable_full_inliner,
+            max_inlinee_blocks,
+            max_inlinee_insts,
+            free_casts,
+            max_growth_per_caller,
+            max_total_growth,
+            max_inline_depth,
+            allow_inline_recursive,
+            call_site_insts,
+            max_single_use_caller_insts,
+            inline_threshold,
+            inline_threshold_cold,
+            small_function_block_limit,
+            small_function_inst_limit,
+            small_function_bonus,
+            callsite_known_arg_use_bonus,
+            callsite_known_arg_bonus_cap,
+            single_use_bonus,
+            leaf_bonus,
+            call_overhead_bonus,
+            call_return_overhead_bonus,
+            call_arg_shuffle_bonus,
+            call_result_shuffle_bonus,
+            loop_call_overhead_scale,
+            duplicated_block_penalty,
+            multi_use_inst_free_allowance,
+            multi_use_excess_inst_penalty,
+            loop_penalty,
+            scalarization_bonus_cap,
+            scalarization_helper_cluster_bonus,
+        } = pipeline.inliner_config;
+        Self {
+            steps: pipeline
+                .steps()
+                .iter()
+                .map(|step| SidecarModuleStep {
+                    kind: step.as_str(),
+                    passes: match step {
+                        Step::FuncPasses(passes) => {
+                            passes.iter().map(|pass| pass.as_str()).collect()
+                        }
+                        Step::Inline
+                        | Step::DeadArgElim
+                        | Step::PromoteObjectArgs
+                        | Step::DeadFuncElim => Vec::new(),
+                    },
+                })
+                .collect(),
+            inliner: SidecarInliner {
+                enable_noop,
+                enable_return_alias,
+                enable_wrapper_rewrite,
+                enable_single_block_splice,
+                splice_max_insts,
+                splice_require_pure,
+                enable_full_inliner,
+                max_inlinee_blocks,
+                max_inlinee_insts,
+                free_casts,
+                max_growth_per_caller,
+                max_total_growth,
+                max_inline_depth,
+                allow_inline_recursive,
+                call_site_insts,
+                max_single_use_caller_insts,
+                inline_threshold,
+                inline_threshold_cold,
+                small_function_block_limit,
+                small_function_inst_limit,
+                small_function_bonus,
+                callsite_known_arg_use_bonus,
+                callsite_known_arg_bonus_cap,
+                single_use_bonus,
+                leaf_bonus,
+                call_overhead_bonus,
+                call_return_overhead_bonus,
+                call_arg_shuffle_bonus,
+                call_result_shuffle_bonus,
+                loop_call_overhead_scale,
+                duplicated_block_penalty,
+                multi_use_inst_free_allowance,
+                multi_use_excess_inst_penalty,
+                loop_penalty,
+                scalarization_bonus_cap,
+                scalarization_helper_cluster_bonus,
+            },
+            keep_tail_callee_args: pipeline.keep_tail_callee_args(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1296,11 +1565,12 @@ pub struct SidecarSymbol {
 }
 
 impl SonatinaSidecar {
-    /// The sidecar of `object`, compiled to `artifact` from the module whose texts, before and
-    /// after the optimizer, are `texts`.
+    /// The sidecar of `object`, compiled at `profile` to `artifact` from the module whose texts,
+    /// before and after the optimizer, are `texts`.
     pub(super) fn new(
         texts: ModuleTexts,
         object: &str,
+        profile: &Profile,
         artifact: &ObjectArtifact,
     ) -> Result<Self, LowerError> {
         let sections = artifact
@@ -1342,6 +1612,7 @@ impl SonatinaSidecar {
         Ok(Self {
             version: SIDECAR_VERSION,
             object: object.to_string(),
+            profile: profile.into(),
             ir: texts.optimized,
             ir_unoptimized: texts.unoptimized,
             sections,
@@ -1353,14 +1624,14 @@ impl SonatinaSidecar {
 fn emit_runtime_package_sonatina_sidecar(
     db: &DriverDataBase,
     package: &RuntimePackage<'_>,
-    opt_level: OptLevel,
+    optimization: Optimization,
 ) -> Result<BTreeMap<String, SonatinaSidecar>, LowerError> {
     ensure_runtime_package_has_roots(db, package, "Sonatina sidecar")?;
     // Observability gives the symbol tables; it does not change the bytes.
     let mut compiler = IsolatedObjectCompiler {
         db,
         package,
-        opt_level,
+        optimization,
         emit_observability: true,
         compiled: HashMap::new(),
         trace_owner: None,
@@ -1388,23 +1659,25 @@ fn emit_runtime_package_sonatina_sidecar(
 pub fn emit_module_sonatina_sidecar(
     db: &DriverDataBase,
     top_mod: TopLevelMod<'_>,
-    opt_level: OptLevel,
+    optimization: impl Into<Optimization>,
     contract: Option<&str>,
 ) -> Result<BTreeMap<String, SonatinaSidecar>, LowerError> {
+    let optimization = optimization.into();
     let package = build_runtime_package(db, top_mod)?;
     let package = select_runtime_package_contract(db, package, contract)?;
-    emit_runtime_package_sonatina_sidecar(db, &package, opt_level)
+    emit_runtime_package_sonatina_sidecar(db, &package, optimization)
 }
 
 pub fn emit_ingot_sonatina_sidecar(
     db: &DriverDataBase,
     ingot: Ingot<'_>,
-    opt_level: OptLevel,
+    optimization: impl Into<Optimization>,
     contract: Option<&str>,
 ) -> Result<BTreeMap<String, SonatinaSidecar>, LowerError> {
+    let optimization = optimization.into();
     let mut sidecars = BTreeMap::new();
     for package in select_ingot_runtime_packages(db, ingot, contract)? {
-        for (name, sidecar) in emit_runtime_package_sonatina_sidecar(db, &package, opt_level)? {
+        for (name, sidecar) in emit_runtime_package_sonatina_sidecar(db, &package, optimization)? {
             if sidecars.insert(name.clone(), sidecar).is_some() {
                 return Err(LowerError::Internal(format!(
                     "duplicate root object `{name}` across ingot modules"
@@ -1424,6 +1697,67 @@ mod tests {
     use sonatina_ir::{Immediate, InstId, ValueId};
 
     use super::*;
+
+    #[test]
+    fn records_the_whole_profile() {
+        let json = |profile: &Profile| serde_json::to_value(SidecarProfile::from(profile)).unwrap();
+        let verified = json(&Profile::verified(SonatinaOptLevel::O1));
+        let keys: Vec<_> = verified.as_object().unwrap().keys().cloned().collect();
+        let mut expected = vec![
+            "name",
+            "level",
+            "module",
+            "passes",
+            "late_cleanup",
+            "stackify_search",
+            "immediates",
+            "constref_specialization",
+            "object_combine",
+            "object_abi_cleanup",
+            "aggregate_cleanup",
+            "post_legalize_cfg_cleanup",
+            "raw_memory_cleanup",
+            "malloc_promotion",
+            "free_ptr_restore",
+            "machine_round",
+            "fallthrough_layout",
+            "late_block_merge",
+            "section_merge",
+        ];
+        expected.sort_unstable();
+        assert_eq!(keys, expected);
+        assert_eq!(verified["name"], "verified");
+        assert_eq!(verified["level"], "O1");
+        assert_eq!(
+            verified["passes"],
+            json!({"return_data_size_bound": false, "storage_forwarding": false})
+        );
+        assert_eq!(verified["late_cleanup"], "speed");
+        assert_eq!(verified["stackify_search"], "greedy_wide");
+        assert_eq!(verified["immediates"], "gas");
+        assert_eq!(verified["module"]["inliner"].as_object().unwrap().len(), 36);
+        assert_eq!(verified["module"]["keep_tail_callee_args"], false);
+        let steps = verified["module"]["steps"].as_array().unwrap();
+        assert_eq!(steps[0], json!({"kind": "inline", "passes": []}));
+        assert!(
+            steps
+                .iter()
+                .all(|step| step["kind"] != "promote_object_args")
+        );
+        assert!(steps.iter().any(|step| {
+            step["passes"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("cfg_cleanup"))
+        }));
+
+        let o0 = json(&SonatinaOptLevel::O0.profile());
+        assert_eq!(o0["name"], "O0");
+        assert_eq!(o0["module"]["steps"], json!([]));
+        assert_eq!(o0["late_cleanup"], "off");
+        assert_eq!(o0["post_legalize_cfg_cleanup"], true);
+        assert_eq!(o0["machine_round"], false);
+    }
 
     #[test]
     fn lists_the_statements_licm_hoisted() {
