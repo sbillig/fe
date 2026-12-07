@@ -311,7 +311,7 @@ fn to_sonatina_opt_level(opt_level: OptLevel) -> SonatinaOptLevel {
 
 fn evm_compile(module: Module, opt_level: OptLevel, emit_observability: bool) -> EvmCompile {
     EvmCompile::new(module)
-        .with_opt_level(to_sonatina_opt_level(opt_level))
+        .with_profile(to_sonatina_opt_level(opt_level).profile())
         .with_symbol_table(emit_observability)
         .with_observability(emit_observability)
 }
@@ -1002,7 +1002,7 @@ pub fn emit_module_native_artifacts(
     remove_unreachable_functions(&module);
 
     let mut compile = Compile::new(module, CraneliftObjectBackend::new())
-        .with_opt_level(to_sonatina_opt_level(opt_level));
+        .with_profile(to_sonatina_opt_level(opt_level).profile());
     compile.optimize();
     debug_ensure_module_sonatina_ir_valid(compile.module())?;
     let ir = outputs
@@ -2345,7 +2345,7 @@ mod tests {
                 .expect("native pointer fixture should lower");
         remove_unreachable_functions(&module);
         let mut compile = Compile::new(module, CraneliftObjectBackend::new())
-            .with_opt_level(SonatinaOptLevel::O0);
+            .with_profile(SonatinaOptLevel::O0.profile());
         compile.optimize();
         ensure_module_sonatina_ir_valid(compile.module()).expect("native IR should verify");
         let ir = ModuleWriter::new(compile.module()).dump_string();

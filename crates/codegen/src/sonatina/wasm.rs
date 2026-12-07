@@ -142,7 +142,7 @@ pub fn emit_module_wasm_artifacts(
     }
 
     let mut compile =
-        Compile::new(module, backend).with_opt_level(to_sonatina_opt_level(opt_level));
+        Compile::new(module, backend).with_profile(to_sonatina_opt_level(opt_level).profile());
     compile.optimize();
     ensure_module_sonatina_ir_valid(compile.module())?;
     let ir = outputs
