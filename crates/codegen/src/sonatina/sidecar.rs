@@ -761,6 +761,15 @@ fn pass_name(kind: MachinePassKind) -> &'static str {
         MachinePassKind::PromoteMallocs => "promote_mallocs",
         MachinePassKind::UnitErasure => "unit_erasure",
         MachinePassKind::EdgeSplit => "edge_split",
+        MachinePassKind::Inline => "inline",
+        MachinePassKind::DeadFuncElim => "dead_func_elim",
+        MachinePassKind::PromoteObjectArgs => "promote_object_args",
+        MachinePassKind::ObjectLoadStore => "object_load_store",
+        MachinePassKind::JumpThread => "jump_thread",
+        MachinePassKind::LoopRotate => "loop_rotate",
+        MachinePassKind::LoopUnrollSmall => "loop_unroll_small",
+        MachinePassKind::CodeSink => "code_sink",
+        MachinePassKind::BitScan => "bit_scan",
     }
 }
 
@@ -814,6 +823,15 @@ fn step_name(kind: StepKind) -> &'static str {
         StepKind::PromoteMallocs => "promote_mallocs",
         StepKind::UnitErasure => "unit_erasure",
         StepKind::EdgeSplit => "edge_split",
+        StepKind::InlineTrivial => "inline_trivial",
+        StepKind::InlineFull => "inline_full",
+        StepKind::PromoteObjectArgs => "promote_object_args",
+        StepKind::ObjectLoadStore => "object_load_store",
+        StepKind::JumpThread => "jump_thread",
+        StepKind::LoopRotate => "loop_rotate",
+        StepKind::LoopUnrollSmall => "loop_unroll_small",
+        StepKind::CodeSink => "code_sink",
+        StepKind::BitScan => "bit_scan",
     }
 }
 
