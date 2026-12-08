@@ -63,8 +63,9 @@
 //! (`SidecarModuleSteps`).
 //!
 //! Version 15 changes `profile.passes`: `storage_forwarding` is gone (`load_store` always forwards
-//! storage reads), and `object_module_facts`, `scalarize_module_facts`, `sccp_removes_dead_calls`
-//! and `gvn_merges_calls` join `return_data_size_bound` (`SidecarPassOptions`).
+//! storage reads), and `object_module_facts`, `scalarize_module_facts`, `sccp_removes_dead_calls`,
+//! `gvn_merges_calls`, `gvn_merges_object_reads` and `object_noalias_roots` join
+//! `return_data_size_bound` (`SidecarPassOptions`).
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -470,6 +471,12 @@ pub struct SidecarPassOptions {
     pub sccp_removes_dead_calls: bool,
     /// `gvn` merges equal calls without effects; if not, every call has a class of its own.
     pub gvn_merges_calls: bool,
+    /// `gvn` merges equal reads of an object that nothing writes between; if not, every object
+    /// read has a class of its own.
+    pub gvn_merges_object_reads: bool,
+    /// A `noalias` parameter is a root of the object memory of every pass that tracks objects;
+    /// if not, no pass takes a parameter for `noalias`.
+    pub object_noalias_roots: bool,
 }
 
 /// Sonatina's `InlinerConfig`, field for field.
@@ -544,6 +551,8 @@ impl From<&Profile> for SidecarProfile {
             scalarize_module_facts,
             sccp_removes_dead_calls,
             gvn_merges_calls,
+            gvn_merges_object_reads,
+            object_noalias_roots,
         } = *passes;
         Self {
             name,
@@ -560,6 +569,8 @@ impl From<&Profile> for SidecarProfile {
                 scalarize_module_facts,
                 sccp_removes_dead_calls,
                 gvn_merges_calls,
+                gvn_merges_object_reads,
+                object_noalias_roots,
             },
             late_cleanup: profile_name(*late_cleanup),
             stackify_search: match stackify_search {
@@ -2148,6 +2159,8 @@ mod tests {
                 "scalarize_module_facts": false,
                 "sccp_removes_dead_calls": false,
                 "gvn_merges_calls": false,
+                "gvn_merges_object_reads": false,
+                "object_noalias_roots": false,
             })
         );
         assert_eq!(verified["late_cleanup"], "speed");
@@ -2177,6 +2190,8 @@ mod tests {
                 "scalarize_module_facts": true,
                 "sccp_removes_dead_calls": true,
                 "gvn_merges_calls": true,
+                "gvn_merges_object_reads": true,
+                "object_noalias_roots": true,
             })
         );
 
