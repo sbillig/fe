@@ -365,7 +365,8 @@ fn array(value: &Value) -> &Vec<Value> {
 
 /// The sidecars of `top_mod` at `level`, checked against its bytecode and IR: each symbol is
 /// a function or global of its section's IR, and each function's symbol is where its code starts.
-/// In the JSON of each sidecar, the machine steps of each section compose to its `machine_ir`,
+/// In the JSON of each sidecar, the profile is the level's, the machine steps of each section
+/// compose to its `machine_ir`,
 /// every `alloca` and `evm_malloc` of a function's source IR has its placement, and at `-O0`
 /// no pass of the pass round runs and no function restores the free pointer. The passes of
 /// `pre_machine_steps` are `PRE_PASSES`, each with steps of the kinds it takes, the facts of the
@@ -445,7 +446,9 @@ fn checked_sidecars(
             }
         }
         let json: Value = serde_json::from_str(&serde_json::to_string(sidecar).unwrap()).unwrap();
-        assert_eq!(json["version"], 13);
+        assert_eq!(json["version"], 14);
+        assert_eq!(json["profile"]["name"], format!("O{level}"));
+        assert_eq!(json["profile"]["level"], format!("O{level}"));
         for section in array(&json["sections"]) {
             let lowering = &section["lowering"];
             let source_ir = lowering["source_ir"].as_str().unwrap();
