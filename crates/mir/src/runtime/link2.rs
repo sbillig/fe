@@ -31,6 +31,8 @@ pub struct UPosition {
 pub struct LoweredStmt {
     /// Its instructions other than phis and terminators, in order.
     pub insts: Vec<UPosition>,
+    /// The blocks whose terminator it emitted, other than shared helpers.
+    pub terms: Vec<u32>,
     /// The phis it built itself, a join inside its own code, by block and
     /// index among the block's phis.
     pub phis: Vec<UPosition>,

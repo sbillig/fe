@@ -5922,8 +5922,8 @@ fn test_cli_build_emit_spec_ir_records_provenance() {
     );
 }
 
-#[test]
-fn test_cli_build_emit_link2_records_store_plans() {
+/// The link-2 record and the sidecar of `SPEC_IR_STORE`.
+fn store_link2() -> (Value, Value) {
     let temp = tempdir().expect("tempdir");
     let source = temp.path().join("store.fe");
     fs::write(&source, SPEC_IR_STORE).expect("write source");
@@ -5937,9 +5937,33 @@ fn test_cli_build_emit_link2_records_store_plans() {
         source.to_str().expect("source utf8"),
     ]);
     assert_eq!(exit_code, 0, "fe build failed:\n{output}");
-    let record = read_json(&out_dir.join("Store.link2.json"));
-    let sidecar = read_json(&out_dir.join("Store.sidecar.json"));
-    assert_eq!(record["version"], 1);
+    (
+        read_json(&out_dir.join("Store.link2.json")),
+        read_json(&out_dir.join("Store.sidecar.json")),
+    )
+}
+
+/// The plan of `return_value<Sol, u256>` in `record` and its gap of `kind`.
+fn return_value_gap<'a>(record: &'a Value, kind: &str) -> (&'a Value, &'a Value) {
+    let plan = record["plans"]
+        .as_array()
+        .expect("plans")
+        .iter()
+        .find(|plan| plan["symbol"] == "return_value")
+        .expect("the plan of return_value");
+    let gap = plan["gaps"]
+        .as_array()
+        .expect("gaps")
+        .iter()
+        .find(|gap| gap["kind"] == kind)
+        .unwrap_or_else(|| panic!("no {kind} gap"));
+    (plan, gap)
+}
+
+#[test]
+fn test_cli_build_emit_link2_records_store_plans() {
+    let (record, sidecar) = store_link2();
+    assert_eq!(record["version"], 2);
     // One plan for each function of the module the sidecar holds.
     let mut functions: Vec<_> = sidecar["ir_unoptimized"]
         .as_str()
@@ -6047,6 +6071,101 @@ fn test_cli_build_emit_link2_records_store_plans() {
                 .any(|block| block["u"].as_array().is_some_and(|u| u.len() == 2))
         })
     }));
+}
+
+#[test]
+fn test_cli_build_emit_link2_locates_unsited_code() {
+    let (record, sidecar) = store_link2();
+    // `return_value<Sol, u256>` returns its word in U block 4. The other ways to return lie
+    // behind constant branches, with the code MIR inlined for their projection calls, which no
+    // normalized code owns.
+    let (plan, gap) = return_value_gap(&record, "unsited");
+    let at = [11, 13, 15, 17, 19, 21].map(|block| json!({ "block": block, "start": 0, "stop": 2 }));
+    assert_eq!(
+        *gap,
+        json!({ "kind": "unsited", "at": at, "terms": [11, 12, 13, 15, 17, 19, 20, 21] })
+    );
+    // Outside the prologue, each instruction but phis and terminators lies in exactly one
+    // range: a statement's, a terminator's or the gap's.
+    let mut covered = BTreeMap::new();
+    for range in plan["stmts"]
+        .as_array()
+        .expect("stmts")
+        .iter()
+        .chain(plan["terms"].as_array().expect("terms"))
+        .flat_map(|code| code["at"].as_array().expect("at"))
+        .chain(gap["at"].as_array().expect("at"))
+    {
+        let block = range["block"].as_u64().expect("block");
+        for index in range["start"].as_u64().expect("start")..range["stop"].as_u64().expect("stop")
+        {
+            *covered.entry((block, index)).or_insert(0) += 1;
+        }
+    }
+    let function = sidecar["ir_unoptimized"]
+        .as_str()
+        .expect("module")
+        .split("%return_value(")
+        .nth(1)
+        .and_then(|function| function.split("\n}").next())
+        .expect("the function return_value");
+    let insts: BTreeMap<_, _> = function
+        .split("\n    block")
+        .skip(1)
+        .flat_map(|block| {
+            let (id, lines) = block.split_once(':').expect("a block label");
+            let id: u64 = id.parse().expect("a block id");
+            let count = lines
+                .lines()
+                .filter(|line| !line.trim().is_empty() && !line.contains(" = phi "))
+                .count();
+            (0..count as u64 - 1).map(move |index| ((id, index), 1))
+        })
+        .filter(|((block, _), _)| *block != 0)
+        .collect();
+    assert_eq!(covered, insts);
+}
+
+#[test]
+fn test_cli_build_emit_link2_names_projection_calls() {
+    let (record, _) = store_link2();
+    let (plan, gap) = return_value_gap(&record, "projectionCall");
+    assert_eq!(
+        *gap,
+        json!({ "kind": "projectionCall", "n": [25, 48, 67, 77] })
+    );
+    // Each is a statement of the body after folding and the cut that calls a projection, and
+    // the plan places each.
+    let body = record["bodies"]
+        .as_array()
+        .expect("bodies")
+        .iter()
+        .find(|body| body["key"] == plan["origin"]["body"]["key"])
+        .expect("the body of return_value");
+    let callee = |n: u64| {
+        body["body"]["blocks"]
+            .as_array()
+            .expect("blocks")
+            .iter()
+            .flat_map(|block| block["statements"].as_array().expect("statements"))
+            .find(|statement| statement["id"] == n)
+            .map(|statement| statement["kind"]["define"]["expr"]["call"]["callee"]["$fn"].clone())
+    };
+    let from_raw_parts = json!("core::ptr::MemSlice<u8>::from_raw_parts#ref");
+    let span = json!("core::ptr::MemBuffer::span#ref");
+    assert_eq!(
+        [25, 48, 67, 77].map(callee),
+        [from_raw_parts.clone(), from_raw_parts, span.clone(), span].map(Some)
+    );
+    for n in [25, 48, 67, 77] {
+        assert!(
+            plan["stmts"]
+                .as_array()
+                .expect("stmts")
+                .iter()
+                .any(|stmt| stmt["n"] == n)
+        );
+    }
 }
 
 #[test]

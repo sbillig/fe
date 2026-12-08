@@ -38,7 +38,7 @@ use crate::{Unsupported, arg_position, arm_names, effect_input};
 
 /// The version of the format [`export_link2`] writes. A change to the format
 /// changes it.
-pub const LINK2_VERSION: u32 = 1;
+pub const LINK2_VERSION: u32 = 2;
 
 /// The link-2 record of `contract`, whose module's functions lowering emitted
 /// `functions` for (`codegen::emit_module_link2_lowering`). Bodies and
@@ -390,9 +390,9 @@ fn plan_body<'db>(
         .as_ref()
         .expect("a lowered body records its sites");
     // The lowerings of each piece of normalized code, in MIR order, and the
-    // instructions no normalized code owns.
+    // instructions and terminators no normalized code owns.
     let mut lowered: FxHashMap<NSite, Vec<&LoweredStmt>> = FxHashMap::default();
-    let mut unsited = 0;
+    let (mut unsited, mut unsited_terms) = (Vec::new(), Vec::new());
     for (block, origins) in body.stmt_origins.iter().enumerate() {
         let stmts = function.stmts.get(block).map_or(&[][..], Vec::as_slice);
         let terminator = function.terminators.get(block).and_then(Option::as_ref);
@@ -407,27 +407,35 @@ fn plan_body<'db>(
         {
             match site {
                 Some(site) => lowered.entry(site).or_default().push(stmt),
-                None => unsited += stmt.insts.len(),
+                None => {
+                    unsited.extend_from_slice(&stmt.insts);
+                    unsited_terms.extend_from_slice(&stmt.terms);
+                }
             }
         }
     }
-    if unsited > 0 {
-        gaps.push(json!({ "kind": "unsited", "insts": unsited }));
+    if !unsited.is_empty() || !unsited_terms.is_empty() {
+        unsited.sort_unstable();
+        unsited_terms.sort_unstable();
+        gaps.push(json!({ "kind": "unsited", "at": runs(unsited), "terms": unsited_terms }));
     }
     if sites.unwound {
         gaps.push(json!({ "kind": "unwound" }));
     }
-    let projection_call = runtime
+    let mut projection_calls: Vec<_> = runtime
         .blocks
         .iter()
         .flat_map(|block| &block.statements)
-        .any(|statement| {
+        .filter(|statement| {
             matches!(&statement.kind, NStatementKind::Define {
                 expr: NExpr::Call { callee, .. }, ..
             } if SemanticInstance::new(db, callee.key).is_projection(db))
-        });
-    if projection_call {
-        gaps.push(json!({ "kind": "projectionCall" }));
+        })
+        .map(|statement| statement.id.index())
+        .collect();
+    if !projection_calls.is_empty() {
+        projection_calls.sort_unstable();
+        gaps.push(json!({ "kind": "projectionCall", "n": projection_calls }));
     }
 
     // Blocks: each normalized block's chain, the edges that pass arguments,
@@ -498,16 +506,7 @@ fn plan_body<'db>(
                 position.index,
             )
         });
-        let mut ranges: Vec<(u32, u32, u32)> = Vec::new();
-        for position in positions {
-            match ranges.last_mut() {
-                Some((block, _, stop)) if *block == position.block && *stop == position.index => {
-                    *stop += 1
-                }
-                _ => ranges.push((position.block, position.index, position.index + 1)),
-            }
-        }
-        ranges.into_iter().map(range_json).collect()
+        runs(positions)
     };
     let positions = |site: NSite| -> Vec<UPosition> {
         lowered
@@ -812,6 +811,21 @@ fn site_json(site: NSite) -> Value {
 
 fn range_json((block, start, stop): (u32, u32, u32)) -> Value {
     json!({ "block": block, "start": start, "stop": stop })
+}
+
+/// The ranges of `positions`, in their order: one range for each run of
+/// consecutive instructions of a block.
+fn runs(positions: Vec<UPosition>) -> Vec<Value> {
+    let mut ranges: Vec<(u32, u32, u32)> = Vec::new();
+    for position in positions {
+        match ranges.last_mut() {
+            Some((block, _, stop)) if *block == position.block && *stop == position.index => {
+                *stop += 1
+            }
+            _ => ranges.push((position.block, position.index, position.index + 1)),
+        }
+    }
+    ranges.into_iter().map(range_json).collect()
 }
 
 /// How the plan carries a value of runtime class `class` (the proof's
