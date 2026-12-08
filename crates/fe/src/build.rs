@@ -76,6 +76,7 @@ struct EmitSelection<'a> {
     metadata: bool,
     sizes: bool,
     sidecar: bool,
+    link2: bool,
     /// Where `--emit spec-ir` keeps its files until the build ends.
     spec_ir: Option<&'a SpecIrOutput>,
     executable: bool,
@@ -95,6 +96,7 @@ impl<'a> EmitSelection<'a> {
             metadata: false,
             sizes: false,
             sidecar: false,
+            link2: false,
             spec_ir: None,
             executable: false,
             object: false,
@@ -111,6 +113,7 @@ impl<'a> EmitSelection<'a> {
                 BuildEmit::Metadata => selection.metadata = true,
                 BuildEmit::Sizes => selection.sizes = true,
                 BuildEmit::Sidecar => selection.sidecar = true,
+                BuildEmit::Link2 => selection.link2 = true,
                 BuildEmit::SpecIr => selection.spec_ir = Some(spec_ir),
                 BuildEmit::Executable => selection.executable = true,
                 BuildEmit::Object => selection.object = true,
@@ -201,7 +204,11 @@ fn validate_build_request(
         }
         #[cfg(feature = "cranelift")]
         BuildBackend::Native
-            if emit.writes_any_bytecode() || emit.abi || emit.metadata || emit.sidecar =>
+            if emit.writes_any_bytecode()
+                || emit.abi
+                || emit.metadata
+                || emit.sidecar
+                || emit.link2 =>
         {
             Err(
             "native backend only supports `--emit executable`, `--emit object`, `--emit staticlib` and `--emit ir`"
@@ -234,6 +241,7 @@ fn validate_build_request(
                 || emit.abi
                 || emit.metadata
                 || emit.sidecar
+                || emit.link2
                 || emit.executable
                 || emit.library() =>
         {
@@ -251,6 +259,7 @@ fn validate_build_request(
                 || emit.abi
                 || emit.metadata
                 || emit.sidecar
+                || emit.link2
                 || emit.executable
                 || emit.library() =>
         {
@@ -1606,6 +1615,17 @@ fn build_ingot(
         had_errors |= write_sidecar_artifacts(&names_to_build, sidecars, out_dir, report_dir);
     }
 
+    if emit.link2 {
+        let lowered = match target_mod {
+            Some(top_mod) => {
+                codegen::emit_module_link2_lowering(db, top_mod, optimization, contract)
+            }
+            None => codegen::emit_ingot_link2_lowering(db, ingot, optimization, contract),
+        };
+        had_errors |=
+            write_link2_artifacts(db, ingot, &names_to_build, lowered, out_dir, report_dir);
+    }
+
     if emit.abi {
         had_errors |= write_abi_artifacts(db, ingot, &names_to_build, out_dir, report_dir);
     }
@@ -1798,6 +1818,18 @@ fn build_top_mod(
     if emit.sidecar {
         let sidecars = codegen::emit_module_sonatina_sidecar(db, top_mod, optimization, contract);
         had_errors |= write_sidecar_artifacts(&names_to_build, sidecars, out_dir, report_dir);
+    }
+
+    if emit.link2 {
+        let lowered = codegen::emit_module_link2_lowering(db, top_mod, optimization, contract);
+        had_errors |= write_link2_artifacts(
+            db,
+            top_mod.ingot(db),
+            &names_to_build,
+            lowered,
+            out_dir,
+            report_dir,
+        );
     }
 
     if emit.abi {
@@ -2144,6 +2176,7 @@ fn ensure_output_dirs(
         || emit.abi
         || emit.metadata
         || emit.sidecar
+        || emit.link2
         || emit.spec_ir.is_some()
         || emit.executable
         || emit.library()
@@ -3008,6 +3041,52 @@ fn write_sidecar_artifacts(
     had_errors
 }
 
+/// Writes `<out>/<Contract>.link2.json` for each of `names_to_build`, contracts of `ingot`:
+/// `spec_ir::export_link2` of what lowering emitted for its module.
+fn write_link2_artifacts<'db>(
+    db: &'db DriverDataBase,
+    ingot: hir::Ingot<'db>,
+    names_to_build: &[String],
+    lowered: Result<BTreeMap<String, Vec<mir::runtime::link2::LoweredFunction<'db>>>, LowerError>,
+    out_dir: &Utf8Path,
+    report_dir: Option<&Utf8Path>,
+) -> bool {
+    let lowered = match lowered {
+        Ok(lowered) => lowered,
+        Err(err) => {
+            eprintln!("Error: Failed to lower for the link-2 record: {err}");
+            return true;
+        }
+    };
+    let record = BuildRecord::new(db, ingot);
+    let contracts = record.contracts(db, ingot);
+    let mut had_errors = false;
+    for name in names_to_build {
+        let contract = contracts
+            .get(name.as_str())
+            .and_then(|(_, declared)| declared.contract());
+        let (Some(functions), Some(contract)) = (lowered.get(name), contract) else {
+            eprintln!("Error: Sonatina did not lower contract \"{name}\" for its link-2 record");
+            had_errors = true;
+            continue;
+        };
+        let file_name = format!("{}.link2.json", sanitize_filename(name));
+        let json = serde_json::to_string_pretty(&spec_ir::export_link2(db, contract, functions))
+            .expect("link-2 record serialization cannot fail");
+        let path = out_dir.join(&file_name);
+        if let Err(err) = fs::write(path.as_std_path(), &json) {
+            eprintln!("Error: Failed to write {path}: {err}");
+            had_errors = true;
+            continue;
+        }
+        if let Some(dir) = report_dir {
+            let _ = fs::write(dir.join(&file_name).as_std_path(), &json);
+        }
+        println!("Wrote {path}");
+    }
+    had_errors
+}
+
 fn derive_ingot_ir_file_stem(db: &DriverDataBase, ingot: hir::Ingot<'_>) -> String {
     if let Some(name) = ingot
         .config(db)
@@ -3048,6 +3127,9 @@ fn describe_emit_selection(emit: EmitSelection<'_>) -> String {
     }
     if emit.sidecar {
         parts.push("sidecar");
+    }
+    if emit.link2 {
+        parts.push("link2");
     }
     if emit.spec_ir.is_some() {
         parts.push("spec-ir");
@@ -3280,6 +3362,7 @@ mod tests {
             metadata: false,
             sizes: false,
             sidecar: false,
+            link2: false,
             spec_ir: None,
             executable: false,
             object: false,

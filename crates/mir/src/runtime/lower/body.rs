@@ -6,13 +6,13 @@ use cranelift_entity::EntityRef;
 use hir::analysis::{
     semantic::{
         BinaryOp, DropFlagPoint, EvalOutcome, FailReason, FieldIndex, Overflow, RuntimeSizeError,
-        SConst, SLocalId, SStmtId, SemConstId, SemConstScalar, SemConstValue, SemOrigin,
-        SemanticCalleeRef, SemanticCodeRegionRef, SemanticCodeRegionTarget, SemanticConstRef,
-        SemanticInstance, SemanticInstanceKey, SemanticLocalRole, VariantIndex,
-        core_method_callee_key, eval_const_ref, generated_callee_key,
+        SConst, SLocalId, SStmtId, SemConstId, SemConstScalar, SemConstValue, SemanticCalleeRef,
+        SemanticCodeRegionRef, SemanticCodeRegionTarget, SemanticConstRef, SemanticInstance,
+        SemanticInstanceKey, SemanticLocalRole, VariantIndex, core_method_callee_key,
+        eval_const_ref, generated_callee_key,
         normalized::{
             NBlockId, NDataPath, NDataProjection, NEffectArg, NExpr, NIndex, NOperand, NPlace,
-            NPlaceBase, NRootKind, NStatement, NStatementId, NStatementKind, NSuccessor,
+            NPlaceBase, NRootId, NRootKind, NStatement, NStatementId, NStatementKind, NSuccessor,
             NTerminator, NTerminatorKind, NValueDefinition, NValueId, ReadMode,
         },
         panic_payload_encodable, reify_runtime_const_for_ty, runtime_size_bytes, sem_const_ty,
@@ -44,10 +44,11 @@ use crate::{
         project_field_class, project_index_class, project_variant_field_class, runtime_place_lane,
     },
     runtime::{
-        ConstScalar, IntrinsicArithBinOp, Layout, LayoutId, PlaceElem, PlaceRoot, RBlock, RBlockId,
-        RExpr, RLocal, RLocalId, RStmt, RTerminator, RefKind, RefView, RuntimeBody, RuntimeBuiltin,
-        RuntimeCarrier, RuntimeClass, RuntimeCodeRegion, RuntimeExitBehavior,
-        RuntimeInterfaceSignature, RuntimeLocalRoot, RuntimePlace, RuntimeProviderBinding,
+        ConstScalar, IntrinsicArithBinOp, Layout, LayoutId, NSite, NormalizedSites, PlaceElem,
+        PlaceRoot, RBlock, RBlockId, RBlockSite, RExpr, RLocal, RLocalId, RStmt, RTerminator,
+        RefKind, RefView, RuntimeBody, RuntimeBuiltin, RuntimeCarrier, RuntimeClass,
+        RuntimeCodeRegion, RuntimeCoercion, RuntimeExitBehavior, RuntimeInterfaceSignature,
+        RuntimeLocalRoot, RuntimeOrigin, RuntimePlace, RuntimeProviderBinding,
         RuntimeProviderBindingId, ScalarClass, ScalarRepr, ScalarRole, VariantId,
         code_region::runtime_code_region_for_semantic_ref,
         layout_utils::RuntimeMemoryLayout,
@@ -440,15 +441,20 @@ pub(super) struct RmirEmitter<'db> {
     call_lane_copies: Vec<(NPlace<'db>, RLocalId)>,
     pub(super) locals: Vec<RLocal<'db>>,
     pub(super) blocks: Vec<RBlock<'db>>,
-    pub(super) stmt_origins: Vec<Vec<SemOrigin<'db>>>,
-    pub(super) terminator_origins: Vec<SemOrigin<'db>>,
-    pub(super) current_origin: SemOrigin<'db>,
+    pub(super) stmt_origins: Vec<Vec<RuntimeOrigin<'db>>>,
+    pub(super) terminator_origins: Vec<RuntimeOrigin<'db>>,
+    pub(super) block_sites: Vec<Option<RBlockSite>>,
+    pub(super) current_origin: RuntimeOrigin<'db>,
     pub(super) terminated_blocks: Vec<bool>,
     /// The local of each drop flag the body consults on its target
     /// (`drops`).
     drop_flags: Vec<Option<RLocalId>>,
     /// The flags each point of the body sets.
     drop_flag_updates: FxHashMap<DropFlagPoint, Vec<(u32, bool)>>,
+    /// The values whose definition lowering left out.
+    elided: Vec<NValueId>,
+    /// The coercions emitted so far.
+    coercions: Vec<RuntimeCoercion>,
 }
 
 /// An element a collection packs into a lane (`StateIndex::Lanes`): the
@@ -653,7 +659,9 @@ impl<'db> RmirEmitter<'db> {
         let env = RuntimeTypeEnv::for_semantic(db, semantic);
         let terminated_blocks = vec![false; semantic_body.normalized.blocks.len()];
         let stmt_origins = vec![Vec::new(); semantic_body.normalized.blocks.len()];
-        let terminator_origins = vec![SemOrigin::Synthetic; semantic_body.normalized.blocks.len()];
+        let terminator_origins =
+            vec![RuntimeOrigin::synthetic(); semantic_body.normalized.blocks.len()];
+        let block_sites = vec![None; semantic_body.normalized.blocks.len()];
         let locals = semantic_body
             .locals
             .iter()
@@ -687,10 +695,13 @@ impl<'db> RmirEmitter<'db> {
             blocks,
             stmt_origins,
             terminator_origins,
-            current_origin: SemOrigin::Synthetic,
+            block_sites,
+            current_origin: RuntimeOrigin::synthetic(),
             terminated_blocks,
             drop_flags: Vec::new(),
             drop_flag_updates: FxHashMap::default(),
+            elided: Vec::new(),
+            coercions: Vec::new(),
         })
     }
 
@@ -701,8 +712,51 @@ impl<'db> RmirEmitter<'db> {
                 terminator: RTerminator::Return(None),
             });
             self.stmt_origins.push(Vec::new());
-            self.terminator_origins.push(SemOrigin::Synthetic);
+            self.terminator_origins.push(RuntimeOrigin::synthetic());
+            self.block_sites.push(None);
         }
+        let normalized = &self.semantic_body.normalized;
+        let values = (0..normalized.values.len())
+            .map(|idx| {
+                self.normalized_value_temps[idx].or_else(|| {
+                    let local = self.semantic_body.value_local(NValueId::new(idx))?;
+                    Some(self.runtime_value(local))
+                })
+            })
+            .collect();
+        // A provider root is its binding's value; another root, the local of
+        // its place, or of the provider that place is bound to.
+        let roots = (0..normalized.roots.len())
+            .map(|idx| {
+                let root = NRootId::new(idx);
+                let local = match &normalized.roots[idx].kind {
+                    NRootKind::Provider { binding } => {
+                        let id = self.provider_binding_id_for_semantic(binding)?;
+                        return Some(self.provider_binding_value(id));
+                    }
+                    NRootKind::CapabilityRepresentation { carrier } => {
+                        self.semantic_body.value_local(*carrier)?
+                    }
+                    NRootKind::LocalSlot { .. }
+                    | NRootKind::Temporary { .. }
+                    | NRootKind::ParamPlace { .. } => self.semantic_body.root_local(root)?,
+                };
+                Some(match self.semantic_local_lowering(local) {
+                    RuntimeLocalLowering::PlaceBoundValue {
+                        provider: Some(provider),
+                        ..
+                    } => self.provider_binding_value(*provider),
+                    _ => self.runtime_value(local),
+                })
+            })
+            .collect();
+        let normalized_sites = NormalizedSites {
+            values,
+            elided: self.elided,
+            roots,
+            coercions: self.coercions,
+            unwound: false,
+        };
         RuntimeBody {
             owner: self.instance,
             key: self.key,
@@ -712,6 +766,8 @@ impl<'db> RmirEmitter<'db> {
             blocks: self.blocks,
             stmt_origins: self.stmt_origins,
             terminator_origins: self.terminator_origins,
+            block_sites: self.block_sites,
+            normalized_sites: Some(normalized_sites),
         }
     }
 
@@ -747,7 +803,8 @@ impl<'db> RmirEmitter<'db> {
             .collect();
         self.stmt_origins = vec![Vec::new(); self.semantic_body.normalized.blocks.len()];
         self.terminator_origins =
-            vec![SemOrigin::Synthetic; self.semantic_body.normalized.blocks.len()];
+            vec![RuntimeOrigin::synthetic(); self.semantic_body.normalized.blocks.len()];
+        self.block_sites = vec![None; self.semantic_body.normalized.blocks.len()];
         self.terminated_blocks = vec![false; self.semantic_body.normalized.blocks.len()];
         let blocks = self.semantic_body.normalized.blocks.clone();
         self.prepare_drop_flags();
@@ -764,11 +821,34 @@ impl<'db> RmirEmitter<'db> {
         for block_id in order {
             let block = &blocks[block_id.index()];
             let mut bb = RBlockId::from_u32(block_id.index() as u32);
+            let mut chain = 0;
+            self.block_sites[bb.index()] = Some(RBlockSite::Chain {
+                block: block_id,
+                index: chain,
+            });
             self.update_drop_flags(bb, DropFlagPoint::BlockStart(block_id));
             for (stmt_idx, stmt) in block.statements.iter().enumerate() {
-                bb = self.with_current_origin(stmt.origin, |this| {
+                let site = NSite::Statement(stmt.id);
+                let first_new = self.blocks.len();
+                let origin = RuntimeOrigin {
+                    sem: stmt.origin,
+                    site: Some(site),
+                };
+                bb = self.with_current_origin(origin, |this| {
                     this.lower_stmt(bb, block_id, stmt_idx, stmt)
                 });
+                // The block lowering goes on in is the chain's next; any other
+                // the statement made lies beside it.
+                for new in &mut self.block_sites[first_new..] {
+                    new.get_or_insert(RBlockSite::Side(site));
+                }
+                if bb.index() >= first_new {
+                    chain += 1;
+                    self.block_sites[bb.index()] = Some(RBlockSite::Chain {
+                        block: block_id,
+                        index: chain,
+                    });
+                }
                 self.update_drop_flags(bb, DropFlagPoint::After(stmt.id));
                 if self.terminated_blocks[bb.index()] {
                     break;
@@ -776,11 +856,35 @@ impl<'db> RmirEmitter<'db> {
             }
             self.update_drop_flags(bb, DropFlagPoint::BeforeTerminator(block_id));
             if !self.terminated_blocks[bb.index()] {
-                self.with_current_origin(block.terminator.origin, |this| {
+                let site = NSite::Terminator(block_id);
+                let first_new = self.blocks.len();
+                let origin = RuntimeOrigin {
+                    sem: block.terminator.origin,
+                    site: Some(site),
+                };
+                self.with_current_origin(origin, |this| {
                     this.blocks[bb.index()].terminator =
                         this.lower_terminator(bb, &block.terminator);
                     this.terminator_origins[bb.index()] = this.current_origin;
                 });
+                // A new successor passes the arguments of the edge it stands
+                // on (`lower_successor`).
+                for (successor, target) in self.blocks[bb.index()]
+                    .terminator
+                    .successors()
+                    .into_iter()
+                    .enumerate()
+                {
+                    if target.index() >= first_new {
+                        self.block_sites[target.index()] = Some(RBlockSite::Edge {
+                            block: block_id,
+                            successor: successor as u32,
+                        });
+                    }
+                }
+                for new in &mut self.block_sites[first_new..] {
+                    new.get_or_insert(RBlockSite::Side(site));
+                }
             }
         }
     }
@@ -793,7 +897,7 @@ impl<'db> RmirEmitter<'db> {
 
     fn with_current_origin<T>(
         &mut self,
-        origin: SemOrigin<'db>,
+        origin: RuntimeOrigin<'db>,
         f: impl FnOnce(&mut Self) -> T,
     ) -> T {
         let previous = self.current_origin;
@@ -969,6 +1073,7 @@ impl<'db> RmirEmitter<'db> {
             || self.is_dead_lane_access(result, expr)
         {
             self.normalized_value_temps[result.index()] = None;
+            self.elided.push(result);
             return;
         }
         if let RuntimeLocalRoot::Slot(slot_class) =
@@ -4668,8 +4773,16 @@ impl<'db> RmirEmitter<'db> {
         semantic_ty: TyId<'db>,
     ) -> RLocalId {
         let db = self.db;
-        emit_runtime_coercion(self, db, bb, src, source, target, semantic_ty)
-            .unwrap_or_else(|err| self.panic_unsupported_conversion(src, err))
+        let coerced = emit_runtime_coercion(self, db, bb, src, source, target, semantic_ty)
+            .unwrap_or_else(|err| self.panic_unsupported_conversion(src, err));
+        if coerced != src && !self.terminated_blocks[bb.index()] {
+            self.coercions.push(RuntimeCoercion {
+                site: self.current_origin.site,
+                from: src,
+                to: coerced,
+            });
+        }
+        coerced
     }
 
     fn panic_unsupported_conversion(&self, src: RLocalId, err: RuntimeConversionError<'db>) -> ! {
@@ -5350,6 +5463,7 @@ impl<'db> RmirEmitter<'db> {
         );
         self.stmt_origins.pop();
         self.terminator_origins.pop();
+        self.block_sites.pop();
         self.terminated_blocks.pop();
         let block = self.blocks.pop().expect("the scratch block");
         block.stmts.into_boxed_slice()

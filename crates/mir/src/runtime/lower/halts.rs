@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use cranelift_entity::EntityRef;
 use hir::{
     analysis::{
-        semantic::{FieldIndex, SemOrigin},
+        semantic::FieldIndex,
         ty::{AddressSpace, ty_def::TyId},
     },
     hir_def::{BinOp, CompBinOp},
@@ -39,8 +39,8 @@ use crate::{
     runtime::{
         ConstScalar, LayoutId, LayoutKey, PlaceElem, PlaceRoot, RBlock, RBlockId, RExpr, RLocal,
         RLocalId, RStmt, RTerminator, RefKind, RefView, RuntimeBody, RuntimeBuiltin,
-        RuntimeCarrier, RuntimeClass, RuntimeLocalRoot, RuntimeParam, RuntimePlace, ScalarClass,
-        ScalarRepr, ScalarRole, StructLayout, synthetic::uint_scalar,
+        RuntimeCarrier, RuntimeClass, RuntimeLocalRoot, RuntimeOrigin, RuntimeParam, RuntimePlace,
+        ScalarClass, ScalarRepr, ScalarRole, StructLayout, synthetic::uint_scalar,
     },
 };
 
@@ -374,6 +374,9 @@ pub(crate) fn unwind_halts<'db>(db: &'db dyn MirDb, body: &mut RuntimeBody<'db>)
     if flushes.is_empty() && !unwinds {
         return;
     }
+    if let Some(sites) = &mut body.normalized_sites {
+        sites.unwound = true;
+    }
     let entry = held_at_entry(body);
     let mut unwinder = Unwinder {
         db,
@@ -437,7 +440,7 @@ impl<'db> Unwinder<'_, 'db> {
         self.local(RuntimeCarrier::Value(class), RuntimeLocalRoot::None)
     }
 
-    fn push(&mut self, block: RBlockId, stmt: RStmt<'db>, origin: SemOrigin<'db>) {
+    fn push(&mut self, block: RBlockId, stmt: RStmt<'db>, origin: RuntimeOrigin<'db>) {
         self.body.blocks[block.index()].stmts.push(stmt);
         self.body.stmt_origins[block.index()].push(origin);
     }
@@ -447,24 +450,30 @@ impl<'db> Unwinder<'_, 'db> {
         block: RBlockId,
         class: RuntimeClass<'db>,
         expr: RExpr<'db>,
-        origin: SemOrigin<'db>,
+        origin: RuntimeOrigin<'db>,
     ) -> RLocalId {
         let dst = self.value(class);
         self.push(block, RStmt::Assign { dst, expr }, origin);
         dst
     }
 
-    fn new_block(&mut self, origin: SemOrigin<'db>) -> RBlockId {
+    fn new_block(&mut self, origin: RuntimeOrigin<'db>) -> RBlockId {
         self.body.blocks.push(RBlock {
             stmts: Vec::new(),
             terminator: RTerminator::Trap,
         });
         self.body.stmt_origins.push(Vec::new());
         self.body.terminator_origins.push(origin);
+        self.body.block_sites.push(None);
         RBlockId::new(self.body.blocks.len() - 1)
     }
 
-    fn terminate(&mut self, block: RBlockId, terminator: RTerminator<'db>, origin: SemOrigin<'db>) {
+    fn terminate(
+        &mut self,
+        block: RBlockId,
+        terminator: RTerminator<'db>,
+        origin: RuntimeOrigin<'db>,
+    ) {
         self.body.blocks[block.index()].terminator = terminator;
         self.body.terminator_origins[block.index()] = origin;
     }
@@ -570,6 +579,7 @@ impl<'db> Unwinder<'_, 'db> {
         }
         self.body.blocks.swap(entry.index(), body.index());
         self.body.stmt_origins.swap(entry.index(), body.index());
+        self.body.block_sites.swap(entry.index(), body.index());
         self.body
             .terminator_origins
             .swap(entry.index(), body.index());
@@ -601,7 +611,7 @@ impl<'db> Unwinder<'_, 'db> {
         }
     }
 
-    fn word_const(&mut self, block: RBlockId, value: u64, origin: SemOrigin<'db>) -> RLocalId {
+    fn word_const(&mut self, block: RBlockId, value: u64, origin: RuntimeOrigin<'db>) -> RLocalId {
         self.assign(
             block,
             word_class(),
@@ -610,7 +620,13 @@ impl<'db> Unwinder<'_, 'db> {
         )
     }
 
-    fn store_record(&mut self, block: RBlockId, field: u16, src: RLocalId, origin: SemOrigin<'db>) {
+    fn store_record(
+        &mut self,
+        block: RBlockId,
+        field: u16,
+        src: RLocalId,
+        origin: RuntimeOrigin<'db>,
+    ) {
         let dst = self.record_place(field);
         self.push(block, RStmt::Store { dst, src }, origin);
     }
@@ -620,7 +636,7 @@ impl<'db> Unwinder<'_, 'db> {
         block: RBlockId,
         field: u16,
         class: RuntimeClass<'db>,
-        origin: SemOrigin<'db>,
+        origin: RuntimeOrigin<'db>,
     ) -> RLocalId {
         let place = self.record_place(field);
         self.assign(block, class, RExpr::Load { place }, origin)
@@ -634,7 +650,7 @@ impl<'db> Unwinder<'_, 'db> {
         block: RBlockId,
         callee: RuntimeInstance<'db>,
         args: &[RLocalId],
-        origin: SemOrigin<'db>,
+        origin: RuntimeOrigin<'db>,
     ) -> (RuntimeInstance<'db>, Box<[RLocalId]>) {
         let record = match self.record_root() {
             PlaceRoot::Ref(record) => record,
@@ -670,7 +686,7 @@ impl<'db> Unwinder<'_, 'db> {
     /// Stores back the copies `held` in `block`, and returns the block that
     /// goes on: a copy held on some paths only is stored back when its flag
     /// is set.
-    fn flush(&mut self, mut block: RBlockId, held: &Held, origin: SemOrigin<'db>) -> RBlockId {
+    fn flush(&mut self, mut block: RBlockId, held: &Held, origin: RuntimeOrigin<'db>) -> RBlockId {
         for copy in &held.must {
             for stmt in self.flushes[copy].clone() {
                 self.push(block, stmt, origin);
@@ -699,7 +715,7 @@ impl<'db> Unwinder<'_, 'db> {
 
     /// Ends `block` after a callee reached one of `kinds` and recorded it:
     /// an unwinding body returns, and any other halts as recorded.
-    fn finish_halt(&mut self, block: RBlockId, kinds: HaltKinds, origin: SemOrigin<'db>) {
+    fn finish_halt(&mut self, block: RBlockId, kinds: HaltKinds, origin: RuntimeOrigin<'db>) {
         if self.unwinds {
             self.return_from_halt(block, origin);
             return;
@@ -732,7 +748,7 @@ impl<'db> Unwinder<'_, 'db> {
         );
     }
 
-    fn halt_as_recorded(&mut self, block: RBlockId, kind: HaltKind, origin: SemOrigin<'db>) {
+    fn halt_as_recorded(&mut self, block: RBlockId, kind: HaltKind, origin: RuntimeOrigin<'db>) {
         let terminator = match kind {
             HaltKind::Return => {
                 let pointer = RuntimeClass::Scalar(pointer_class(self.db, AddressSpace::Memory));
@@ -755,7 +771,7 @@ impl<'db> Unwinder<'_, 'db> {
         &mut self,
         block: RBlockId,
         terminator: RTerminator<'db>,
-        origin: SemOrigin<'db>,
+        origin: RuntimeOrigin<'db>,
     ) {
         let kind = HaltKind::of(&terminator).expect("a successful halt");
         match terminator {
@@ -794,7 +810,7 @@ impl<'db> Unwinder<'_, 'db> {
 
     /// Returns from an unwinding body that halted: the caller only reads
     /// the halt record.
-    fn return_from_halt(&mut self, block: RBlockId, origin: SemOrigin<'db>) {
+    fn return_from_halt(&mut self, block: RBlockId, origin: RuntimeOrigin<'db>) {
         let value =
             self.body.signature.ret.clone().map(|class| {
                 self.assign(block, class.clone(), RExpr::Placeholder { class }, origin)

@@ -64,6 +64,10 @@ pub enum BuildEmit {
     /// The Sonatina IR a contract's bytecode is compiled from, with the bytes and symbols of
     /// each section, from one compilation (`<Contract>.sidecar.json`).
     Sidecar,
+    /// The link-2 record of each contract (`<Contract>.link2.json`): for each function of the
+    /// Sonatina module the sidecar's `ir_unoptimized` holds, the plan of its lowering from the
+    /// normalized body, and each body lowered, after folding and the cut.
+    Link2,
     /// The normalized semantic IR of each contract for fe-spec's interpreter
     /// (`<Contract>.spec-ir.json`), and the library its contracts share
     /// (`spec-ir.library.json`, or the file `--spec-ir-library` names), with

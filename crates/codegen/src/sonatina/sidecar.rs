@@ -1959,6 +1959,7 @@ fn emit_runtime_package_sonatina_sidecar(
         trace_owner: None,
         trace_facts: BTreeMap::new(),
         sidecars: Some(HashMap::new()),
+        link2: None,
     };
     let roots: Vec<_> = package
         .root_objects(db)

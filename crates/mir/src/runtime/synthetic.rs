@@ -1,6 +1,5 @@
 use common::compilation::Target;
 use cranelift_entity::EntityRef;
-use hir::analysis::semantic::SemOrigin;
 use hir::analysis::ty::AddressSpace;
 use hir::{
     analysis::ty::{
@@ -27,9 +26,9 @@ use crate::{
         PlaceElem, PlaceRoot, RBlock, RBlockId, RExpr, RLocal, RLocalId, RStmt, RTerminator,
         RuntimeBody, RuntimeBoundarySpec, RuntimeBuiltin, RuntimeCarrier, RuntimeClass,
         RuntimeExitBehavior, RuntimeInputPlan, RuntimeInterfaceSignature, RuntimeLocalRoot,
-        RuntimeMemoryLayout, RuntimeParam, RuntimeParamPlan, RuntimePlace, RuntimeReturnPlan,
-        RuntimeSyntheticSpec, ScalarClass, ScalarRepr, ScalarRole, TargetRootProviderBinding,
-        TargetRootProviderMaterialization,
+        RuntimeMemoryLayout, RuntimeOrigin, RuntimeParam, RuntimeParamPlan, RuntimePlace,
+        RuntimeReturnPlan, RuntimeSyntheticSpec, ScalarClass, ScalarRepr, ScalarRole,
+        TargetRootProviderBinding, TargetRootProviderMaterialization,
         lower::{
             abi::runtime_declaration_signature,
             boundary::{RuntimeValueAddress, RuntimeValueSource},
@@ -331,9 +330,11 @@ impl<'db> SyntheticBodyBuilder<'db> {
             stmt_origins: self
                 .blocks
                 .iter()
-                .map(|block| vec![SemOrigin::Synthetic; block.stmts.len()])
+                .map(|block| vec![RuntimeOrigin::synthetic(); block.stmts.len()])
                 .collect(),
-            terminator_origins: vec![SemOrigin::Synthetic; self.blocks.len()],
+            terminator_origins: vec![RuntimeOrigin::synthetic(); self.blocks.len()],
+            block_sites: vec![None; self.blocks.len()],
+            normalized_sites: None,
             blocks: self.blocks,
         }
     }

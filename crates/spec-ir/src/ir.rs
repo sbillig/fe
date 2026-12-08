@@ -32,7 +32,7 @@ use hir::{
             core_method_callee_key, drop_elaboration, eval_const_ref, fixed_string_capacity_bytes,
             identity_semantic_instance_key, normalize_semantic_body, owner_effect_bindings,
             reify_runtime_const_for_ty, resolved_provider_binding_for_instance_effect,
-            runtime_size_bytes, semantic_may_return,
+            runtime_drop_elaboration, runtime_size_bytes, semantic_may_return,
         },
         ty::{
             AddressSpace, ProviderKind,
@@ -48,7 +48,7 @@ use hir::{
         },
     },
     hir_def::{
-        Contract, FieldParent,
+        Contract, FieldParent, PatId,
         expr::{ArithBinOp, CompBinOp},
     },
     semantic::{
@@ -67,6 +67,10 @@ use crate::{
     Unsupported, arg_position, arm_callees, arm_names, contract_title, describe, effect_input,
     ingot_errors, init_callees, key::Keys,
 };
+
+mod link2;
+
+pub use link2::{LINK2_VERSION, export_link2};
 
 /// The version of the format [`export_ir`] writes. A change to the format
 /// changes it.
@@ -90,7 +94,6 @@ pub struct SpecIr {
 /// reference to one is its key, `{"$ty": key}` or `{"$fn": key}`. A
 /// contract of an ingot the compiler reports errors in is not serialized.
 pub fn export_ir<'db>(db: &'db dyn MirDb, contract: Contract<'db>) -> Result<SpecIr, Unsupported> {
-    let mir: &'db dyn MirDb = db;
     let errors = ingot_errors(db, contract.top_mod(db).ingot(db));
     if !errors.is_empty() {
         return Err(Unsupported(format!(
@@ -98,32 +101,9 @@ pub fn export_ir<'db>(db: &'db dyn MirDb, contract: Contract<'db>) -> Result<Spe
             errors.join("; ")
         )));
     }
-    let db: &'db dyn HirAnalysisDb = db;
-    let ingot = contract.top_mod(db).ingot(db);
-    let root = SemanticInstance::new(
-        db,
-        identity_semantic_instance_key(db, BodyOwner::ContractInit { contract }),
-    );
-    let mut ir = IrExport {
-        db,
-        mir,
-        contract,
-        root,
-        scope: root,
-        keys: Keys::new(db, ingot),
-        types: Table::default(),
-        type_ids: FxHashMap::default(),
-        type_scopes: FxHashSet::default(),
-        funcs: Table::default(),
-        func_ids: FxHashMap::default(),
-        pending: VecDeque::new(),
-    };
-    let entry = ir.entry_plan()?;
-    while let Some(instance) = ir.pending.pop_front() {
-        let function = ir.function(instance)?;
-        let key = ir.func_ids[&instance].clone();
-        ir.funcs.insert(key, function)?;
-    }
+    let mut ir = IrExport::new(db, contract);
+    let entry = ir.export()?;
+    let db = ir.db;
     let target = db.compilation_settings().target(db);
     let target = json!({
         "name": format!("{target:?}").to_lowercase(),
@@ -337,6 +317,41 @@ struct IrExport<'db> {
 }
 
 impl<'db> IrExport<'db> {
+    fn new(db: &'db dyn MirDb, contract: Contract<'db>) -> Self {
+        let mir = db;
+        let db: &'db dyn HirAnalysisDb = db;
+        let root = SemanticInstance::new(
+            db,
+            identity_semantic_instance_key(db, BodyOwner::ContractInit { contract }),
+        );
+        IrExport {
+            db,
+            mir,
+            contract,
+            root,
+            scope: root,
+            keys: Keys::new(db, contract.top_mod(db).ingot(db)),
+            types: Table::default(),
+            type_ids: FxHashMap::default(),
+            type_scopes: FxHashSet::default(),
+            funcs: Table::default(),
+            func_ids: FxHashMap::default(),
+            pending: VecDeque::new(),
+        }
+    }
+
+    /// Serializes the entry plan and every function and type the entries
+    /// reach, and returns the plan.
+    fn export(&mut self) -> Result<Value, Unsupported> {
+        let entry = self.entry_plan()?;
+        while let Some(instance) = self.pending.pop_front() {
+            let function = self.function(instance)?;
+            let key = self.func_ids[&instance].clone();
+            self.funcs.insert(key, function)?;
+        }
+        Ok(entry)
+    }
+
     /// The contract's fields and the plan of its entries.
     fn entry_plan(&mut self) -> Result<Value, Unsupported> {
         let db = self.db;
@@ -586,6 +601,7 @@ impl<'db> IrExport<'db> {
         let mut body = BodyWriter {
             ir: self,
             body: &normalized.body,
+            runtime: false,
         }
         .write()
         .map_err(|error| Unsupported(format!("{name}: {}", error.0)))?;
@@ -811,6 +827,9 @@ impl<'db> IrExport<'db> {
 struct BodyWriter<'a, 'db> {
     ir: &'a mut IrExport<'db>,
     body: &'a NormalizedBody<'db>,
+    /// Whether the body is the one runtime lowering lowers, whose drops are
+    /// the checked body's rekeyed to it (`runtime_drop_elaboration`).
+    runtime: bool,
 }
 
 impl<'db> BodyWriter<'_, 'db> {
@@ -852,7 +871,12 @@ impl<'db> BodyWriter<'_, 'db> {
         for block in &body.blocks {
             blocks.push(self.block(block)?);
         }
-        let drops = drop_elaboration(db, body.owner).map(|drops| {
+        let elaboration = if self.runtime {
+            runtime_drop_elaboration(db, body.owner).clone()
+        } else {
+            drop_elaboration(db, body.owner).cloned()
+        };
+        let drops = elaboration.map(|drops| {
             let point = |point: DropFlagPoint| match point {
                 DropFlagPoint::After(statement) => {
                     json!({ "after": { "statement": statement.index() } })
@@ -902,20 +926,11 @@ impl<'db> BodyWriter<'_, 'db> {
         }))
     }
 
-    /// The arguments a caller passes the body: a recv arm's, one for each of the arm's
-    /// bindings; any other body's, one for each of its input bindings.
     fn param_count(&self) -> usize {
         let db = self.ir.db;
         let key = self.body.owner.key(db);
         match key.owner(db) {
-            BodyOwner::ContractRecvArm {
-                contract,
-                recv_idx,
-                arm_idx,
-            } => contract
-                .recv(db, recv_idx)
-                .and_then(|recv| recv.arm(db, arm_idx))
-                .map_or(0, |arm| arm.arg_bindings(db).len()),
+            BodyOwner::ContractRecvArm { .. } => arm_pats(db, key).len(),
             _ => key.typed_body(db).input_bindings().len(),
         }
     }
@@ -936,22 +951,7 @@ impl<'db> BodyWriter<'_, 'db> {
         let db = self.ir.db;
         let body = self.body;
         let owner = body.owner.key(db).owner(db);
-        let pats: Vec<_> = match owner {
-            BodyOwner::ContractRecvArm {
-                contract,
-                recv_idx,
-                arm_idx,
-            } => contract
-                .recv(db, recv_idx)
-                .and_then(|recv| recv.arm(db, arm_idx))
-                .map_or(Vec::new(), |arm| {
-                    arm.arg_bindings(db)
-                        .iter()
-                        .map(|binding| binding.pat)
-                        .collect()
-                }),
-            _ => Vec::new(),
-        };
+        let pats = arm_pats(db, body.owner.key(db));
         let arm = matches!(owner, BodyOwner::ContractRecvArm { .. });
         let instance = body.owner;
         let bindings = instance.key(db).typed_body(db).input_bindings();
@@ -1523,6 +1523,28 @@ impl<'db> BodyWriter<'_, 'db> {
                 .map(|(_, entry)| entry),
         }
     }
+}
+
+/// The patterns of a recv arm's bindings, by which its arguments are placed
+/// (`arg_position`); none for any other body.
+fn arm_pats<'db>(db: &'db dyn HirAnalysisDb, key: SemanticInstanceKey<'db>) -> Vec<PatId> {
+    let BodyOwner::ContractRecvArm {
+        contract,
+        recv_idx,
+        arm_idx,
+    } = key.owner(db)
+    else {
+        return Vec::new();
+    };
+    contract
+        .recv(db, recv_idx)
+        .and_then(|recv| recv.arm(db, arm_idx))
+        .map_or(Vec::new(), |arm| {
+            arm.arg_bindings(db)
+                .iter()
+                .map(|binding| binding.pat)
+                .collect()
+        })
 }
 
 fn space(space: AddressSpace) -> &'static str {

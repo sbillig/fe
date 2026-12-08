@@ -2,6 +2,7 @@ pub mod class;
 pub(crate) mod code_region;
 pub mod ir;
 pub mod layout_utils;
+pub mod link2;
 pub mod lower;
 pub(crate) mod object_name;
 pub(crate) mod package;

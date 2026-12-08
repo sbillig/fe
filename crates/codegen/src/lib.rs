@@ -28,8 +28,8 @@ pub use sonatina::{
     emit_test_suite_native,
 };
 pub use sonatina::{
-    SidecarSection, SidecarSymbol, SonatinaSidecar, emit_ingot_sonatina_sidecar,
-    emit_module_sonatina_sidecar,
+    SidecarSection, SidecarSymbol, SonatinaSidecar, emit_ingot_link2_lowering,
+    emit_ingot_sonatina_sidecar, emit_module_link2_lowering, emit_module_sonatina_sidecar,
 };
 #[cfg(feature = "wasm")]
 pub use sonatina::{

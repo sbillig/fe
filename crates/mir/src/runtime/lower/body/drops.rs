@@ -449,6 +449,7 @@ impl<'db> RmirEmitter<'db> {
         });
         self.stmt_origins.push(Vec::new());
         self.terminator_origins.push(self.current_origin);
+        self.block_sites.push(None);
         self.terminated_blocks.push(false);
         block
     }

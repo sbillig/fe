@@ -16,10 +16,7 @@
 
 use cranelift_entity::EntityRef;
 use hir::{
-    analysis::{
-        semantic::{FieldIndex, SemOrigin},
-        ty::ty_def::TyId,
-    },
+    analysis::{semantic::FieldIndex, ty::ty_def::TyId},
     hir_def::{BinOp, CompBinOp},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -29,7 +26,7 @@ use crate::{
     instance::runtime::runtime_body_with_lane_holds,
     runtime::{
         Layout, LayoutId, LowerError, PlaceRoot, RBlock, RBlockId, RExpr, RLocal, RLocalId, RStmt,
-        RTerminator, RuntimeBody, RuntimeCarrier, RuntimeClass, RuntimeLocalRoot,
+        RTerminator, RuntimeBody, RuntimeCarrier, RuntimeClass, RuntimeLocalRoot, RuntimeOrigin,
         RuntimeProviderBindingId, ScalarClass, ScalarRepr, ScalarRole, synthetic::uint_scalar,
     },
 };
@@ -76,7 +73,7 @@ fn inline_session<'db>(
         callee,
         locals: body.locals.len() as u32,
         bindings: body.provider_bindings.len() as u32,
-        origin: body.stmt_origins[block.index()][stmt],
+        origin: body.stmt_origins[block.index()][stmt].unsited(),
     };
     body.locals.extend(callee.locals.iter().cloned());
     body.provider_bindings
@@ -695,8 +692,9 @@ struct Splice<'a, 'db> {
     locals: u32,
     /// The caller provider binding of the callee's first binding.
     bindings: u32,
-    /// The call site, which every copied statement is attributed to.
-    origin: SemOrigin<'db>,
+    /// The call site, which every copied statement is attributed to, as
+    /// lowering none of the caller's normalized code.
+    origin: RuntimeOrigin<'db>,
 }
 
 impl<'db> Splice<'_, 'db> {
@@ -750,6 +748,7 @@ impl<'db> Splice<'_, 'db> {
             };
             body.stmt_origins.push(vec![self.origin; stmts.len()]);
             body.terminator_origins.push(self.origin);
+            body.block_sites.push(None);
             body.blocks.push(RBlock { stmts, terminator });
         }
         blocks
@@ -777,6 +776,8 @@ fn split_block(body: &mut RuntimeBody<'_>, block: RBlockId, stmt: usize) -> RBlo
     let terminator = std::mem::replace(&mut body.blocks[index].terminator, RTerminator::Trap);
     body.stmt_origins.push(origins);
     body.terminator_origins.push(body.terminator_origins[index]);
+    // The rest of the block goes on carrying what the block carried.
+    body.block_sites.push(body.block_sites[index]);
     body.blocks.push(RBlock { stmts, terminator });
     RBlockId::new(body.blocks.len() - 1)
 }
@@ -784,7 +785,7 @@ fn split_block(body: &mut RuntimeBody<'_>, block: RBlockId, stmt: usize) -> RBlo
 fn push_stmt<'db>(
     body: &mut RuntimeBody<'db>,
     block: RBlockId,
-    origin: SemOrigin<'db>,
+    origin: RuntimeOrigin<'db>,
     stmt: RStmt<'db>,
 ) {
     body.blocks[block.index()].stmts.push(stmt);
@@ -825,4 +826,5 @@ fn prune_unreachable_blocks(body: &mut RuntimeBody<'_>) {
     body.stmt_origins = reachable_only(std::mem::take(&mut body.stmt_origins), &reachable);
     body.terminator_origins =
         reachable_only(std::mem::take(&mut body.terminator_origins), &reachable);
+    body.block_sites = reachable_only(std::mem::take(&mut body.block_sites), &reachable);
 }

@@ -2,7 +2,7 @@ use common::layout::enum_tag_bits;
 use cranelift_entity::{EntityRef, entity_impl};
 use hir::analysis::ty::AddressSpace;
 use hir::analysis::{
-    semantic::{FieldIndex, SemOrigin, SemanticInstance},
+    semantic::{FieldIndex, NBlockId, NStatementId, NValueId, SemOrigin, SemanticInstance},
     ty::ty_def::TyId,
 };
 use hir::hir_def::{BinOp, Contract, Func, TopLevelMod, UnOp};
@@ -651,8 +651,86 @@ pub struct RuntimeBody<'db> {
     pub provider_bindings: Vec<RuntimeProviderBinding<'db>>,
     pub locals: Vec<RLocal<'db>>,
     pub blocks: Vec<RBlock<'db>>,
-    pub stmt_origins: Vec<Vec<SemOrigin<'db>>>,
-    pub terminator_origins: Vec<SemOrigin<'db>>,
+    pub stmt_origins: Vec<Vec<RuntimeOrigin<'db>>>,
+    pub terminator_origins: Vec<RuntimeOrigin<'db>>,
+    /// Per block, the normalized code it carries.
+    pub block_sites: Vec<Option<RBlockSite>>,
+    /// What lowering did with the values and roots of the normalized body;
+    /// none for a synthetic body.
+    pub normalized_sites: Option<NormalizedSites>,
+}
+
+/// The normalized code a MIR statement or terminator lowers, which the
+/// link-2 record (`fe build --emit link2`) keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, SalsaValue)]
+pub enum NSite {
+    /// The statement with this id.
+    Statement(NStatementId),
+    /// The terminator of this block.
+    Terminator(NBlockId),
+}
+
+/// Where a MIR statement or terminator comes from: the source it lowers,
+/// and the normalized code when it lowers some of the body's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, SalsaValue)]
+pub struct RuntimeOrigin<'db> {
+    pub sem: SemOrigin<'db>,
+    pub site: Option<NSite>,
+}
+
+impl<'db> RuntimeOrigin<'db> {
+    pub fn synthetic() -> Self {
+        Self {
+            sem: SemOrigin::Synthetic,
+            site: None,
+        }
+    }
+
+    /// The same source, lowering none of the body's normalized code: code
+    /// spliced in from another body.
+    pub fn unsited(self) -> Self {
+        Self { site: None, ..self }
+    }
+}
+
+/// The normalized code a MIR block carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, SalsaValue)]
+pub enum RBlockSite {
+    /// Block `index` of the chain that carries normalized block `block`:
+    /// its own block first, then each block its statements continue in.
+    Chain { block: NBlockId, index: u32 },
+    /// A block that one statement or terminator made beside the chain.
+    Side(NSite),
+    /// The block that passes the arguments of successor `successor` of
+    /// normalized block `block`'s terminator into the successor's
+    /// parameters.
+    Edge { block: NBlockId, successor: u32 },
+}
+
+/// What runtime lowering did with the values and roots of a normalized
+/// body, which the link-2 record keeps.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, SalsaValue)]
+pub struct NormalizedSites {
+    /// Per value: the local its definition leaves it in.
+    pub values: Vec<Option<RLocalId>>,
+    /// The values whose definition lowering left out: unused views and
+    /// loads, dead lane accesses, and lazily loaded root providers.
+    pub elided: Vec<NValueId>,
+    /// Per root: the local that holds it.
+    pub roots: Vec<Option<RLocalId>>,
+    /// Each coercion lowering emitted, in order.
+    pub coercions: Vec<RuntimeCoercion>,
+    /// Whether `unwind_halts` rewrote the body.
+    pub unwound: bool,
+}
+
+/// A coercion of the value in `from` to the class of `to`, which lowering
+/// emitted for `site`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, SalsaValue)]
+pub struct RuntimeCoercion {
+    pub site: Option<NSite>,
+    pub from: RLocalId,
+    pub to: RLocalId,
 }
 
 impl<'db> RuntimeBody<'db> {

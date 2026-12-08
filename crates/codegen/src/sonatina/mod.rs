@@ -1,3 +1,4 @@
+mod link2;
 mod lower_runtime;
 #[cfg(feature = "cranelift")]
 mod native_tests;
@@ -7,6 +8,7 @@ mod sidecar;
 mod wasm;
 #[cfg(feature = "wasm")]
 mod wasm_tests;
+pub use link2::{emit_ingot_link2_lowering, emit_module_link2_lowering};
 #[cfg(feature = "cranelift")]
 pub use native_tests::{NativeTestEntry, NativeTestSuite, emit_test_suite_native};
 pub use sidecar::{
@@ -32,6 +34,7 @@ use driver::DriverDataBase;
 use hir::analysis::ty::ty_def::{PrimTy, TyBase, TyData, TyId};
 use hir::hir_def::{HirIngot, TopLevelMod};
 use mir::runtime::ir::RuntimePackagePlan;
+use mir::runtime::link2::LoweredFunction;
 #[cfg(feature = "cranelift")]
 use mir::{NativeOutputKind, RuntimeSectionName, build_native_package};
 use mir::{RuntimePackage, build_runtime_package, build_test_runtime_package};
@@ -1536,6 +1539,7 @@ fn emit_runtime_package_sonatina_bytecode_with_options(
         trace_owner: None,
         trace_facts: BTreeMap::new(),
         sidecars: None,
+        link2: None,
     };
     let roots = package.root_objects(db);
     compiler.precompile(roots);
@@ -1571,6 +1575,9 @@ struct IsolatedObjectCompiler<'db, 'a> {
     trace_facts: BTreeMap<String, ObjectTrace>,
     /// The sidecar of each compiled object, when they are asked for.
     sidecars: Option<HashMap<String, SonatinaSidecar>>,
+    /// What lowering emitted for each function of each compiled object, when
+    /// the link-2 record is asked for.
+    link2: Option<HashMap<String, Vec<LoweredFunction<'db>>>>,
 }
 
 /// An isolated object's trace owner and facts.
@@ -1646,10 +1653,16 @@ impl<'db> IsolatedObjectCompiler<'db, '_> {
                 }
             }
             for chunk in ready.chunks(rayon::current_num_threads()) {
-                let lowered: Vec<_> = chunk
-                    .iter()
-                    .map(|&index| (index, self.lower(&order[index].name)))
-                    .collect();
+                let mut lowered = Vec::new();
+                for &index in chunk {
+                    let object = self.lower(&order[index].name).map(|(object, functions)| {
+                        if let (Some(link2), Some(functions)) = (&mut self.link2, functions) {
+                            link2.insert(object.name.clone(), functions);
+                        }
+                        object
+                    });
+                    lowered.push((index, object));
+                }
                 let (optimization, emit_observability) =
                     (self.optimization, self.emit_observability);
                 let emit_sidecar = self.sidecars.is_some();
@@ -1750,7 +1763,12 @@ impl<'db> IsolatedObjectCompiler<'db, '_> {
 
     /// Lowers `object_name` to its own Sonatina module, embedding the code of
     /// the compiled objects its sections embed.
-    fn lower(&self, object_name: &str) -> Result<LoweredObject, LowerError> {
+    /// Lowers `object_name` to its own module, with what lowering emitted
+    /// for each function when the link-2 record is asked for.
+    fn lower(
+        &self,
+        object_name: &str,
+    ) -> Result<(LoweredObject, Option<Vec<LoweredFunction<'db>>>), LowerError> {
         let object = self.find_object(object_name)?;
         let mut external_code: Vec<((String, mir::RuntimeSectionName), Vec<u8>)> = Vec::new();
         for section in object.sections(self.db) {
@@ -1778,11 +1796,13 @@ impl<'db> IsolatedObjectCompiler<'db, '_> {
         }
 
         let isolated = isolate_runtime_package_object(self.db, *self.package, object);
-        let module = lower_runtime::compile_runtime_package_sonatina_with_external_code(
-            self.db,
-            &isolated,
-            &external_code,
-        )?;
+        let (module, functions) =
+            lower_runtime::compile_runtime_package_sonatina_with_external_code(
+                self.db,
+                &isolated,
+                &external_code,
+                self.link2.is_some(),
+            )?;
         debug_ensure_module_sonatina_ir_valid(&module)?;
         // Each isolated module has its own IDs. Keep pre/post-opt facts and
         // instruction provenance under a distinct owner for that exact module.
@@ -1798,11 +1818,14 @@ impl<'db> IsolatedObjectCompiler<'db, '_> {
             }
             None => None,
         };
-        Ok(LoweredObject {
-            name: object_name.to_string(),
-            module,
-            trace,
-        })
+        Ok((
+            LoweredObject {
+                name: object_name.to_string(),
+                module,
+                trace,
+            },
+            functions,
+        ))
     }
 }
 
@@ -1865,6 +1888,7 @@ pub(crate) fn emit_runtime_package_sonatina_bytecode_with_trace(
         trace_owner: Some(trace_owner.to_string()),
         trace_facts: BTreeMap::new(),
         sidecars: None,
+        link2: None,
     };
     let roots = package.root_objects(db);
     compiler.precompile(roots);
@@ -2274,6 +2298,7 @@ pub fn emit_test_suite_sonatina(
         trace_owner: None,
         trace_facts: BTreeMap::new(),
         sidecars: None,
+        link2: None,
     };
     let object_name = object.name(db);
     compiler.compile(std::slice::from_ref(object_name))?;

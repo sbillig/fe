@@ -12,6 +12,7 @@ use native_panic::{COMPILER_SYMBOL_PREFIX, NativePanic};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::mem;
+use std::ops::Range;
 use std::sync::Arc;
 
 use common::InputDb;
@@ -29,6 +30,10 @@ use hir::{
 };
 use mir::runtime::{
     RefKind,
+    link2::{
+        LoweredFunction, LoweredPhi, LoweredSlot, LoweredStmt, PlacedPhi, UHelper, UPosition,
+        UValue,
+    },
     place::{is_packed_newtype, ref_lane},
     stable_key::{ingot_component_for_scope, module_path_components_for_scope},
 };
@@ -197,11 +202,15 @@ pub(super) fn compile_runtime_package_sonatina(
 /// resolve to that data. The embedded object's functions are not part of this
 /// module, so module-wide optimizations over the embedding object cannot change
 /// the code that gets embedded.
-pub(super) fn compile_runtime_package_sonatina_with_external_code(
-    db: &DriverDataBase,
-    package: &RuntimePackage<'_>,
+///
+/// With `link2`, it also returns what lowering emitted for each function, for
+/// the link-2 record; recording reads the lowering and changes none of it.
+pub(super) fn compile_runtime_package_sonatina_with_external_code<'db>(
+    db: &'db DriverDataBase,
+    package: &RuntimePackage<'db>,
     external_code: &[((String, mir::RuntimeSectionName), Vec<u8>)],
-) -> Result<Module, LowerError> {
+    link2: bool,
+) -> Result<(Module, Option<Vec<LoweredFunction<'db>>>), LowerError> {
     let isa = super::create_evm_isa();
     let builder = ModuleBuilder::new(super::fe_module_ctx(&isa));
     let mut lowerer = ModuleLowerer::new(
@@ -213,12 +222,14 @@ pub(super) fn compile_runtime_package_sonatina_with_external_code(
         &[],
         NativePanics::Trap,
     )?;
+    lowerer.link2 = link2.then(Vec::new);
     lowerer.declare_functions()?;
     lowerer.lower_const_regions()?;
     lowerer.declare_external_code(external_code);
     lowerer.lower_bodies()?;
     lowerer.declare_objects()?;
-    Ok(lowerer.finish().0)
+    let link2 = lowerer.link2.take();
+    Ok((lowerer.finish().0, link2))
 }
 
 fn is_native_architecture(architecture: Architecture) -> bool {
@@ -353,6 +364,9 @@ struct ModuleLowerer<'db, 'a, I: 'static> {
     /// Exports that a wrapper stands in for: private, under their own symbol.
     adapted: FxHashSet<mir::RuntimeInstance<'db>>,
     panics: NativePanics,
+    /// What lowering emitted for each function, when the link-2 record is
+    /// asked for (`fe build --emit link2`).
+    link2: Option<Vec<LoweredFunction<'db>>>,
 }
 
 impl<'db, 'a, I: LoweringInstSet + 'static> ModuleLowerer<'db, 'a, I> {
@@ -442,6 +456,7 @@ impl<'db, 'a, I: LoweringInstSet + 'static> ModuleLowerer<'db, 'a, I> {
             const_bytes: FxHashMap::default(),
             adapted: adapters.iter().map(|adapter| adapter.instance).collect(),
             panics,
+            link2: None,
         })
     }
 
@@ -1480,6 +1495,36 @@ struct FunctionLowerer<'ctx, 'db, 'a, I: 'static> {
     /// Whether the block being lowered ends by returning or reverting with
     /// memory data.
     block_ends_with_payload: bool,
+    /// What the link-2 record keeps of the function, when it is asked for.
+    record: Option<FunctionRecord>,
+}
+
+/// What lowering a function emitted, as it goes, for the link-2 record.
+#[derive(Default)]
+struct FunctionRecord {
+    /// Where the statement being lowered started: the first instruction and
+    /// the first block it may make.
+    start: (usize, usize),
+    /// The values the statement being lowered gave locals.
+    defs: Vec<(RLocalId, ValueId)>,
+    stmts: Vec<Vec<StmtRecord>>,
+    terminators: Vec<Option<StmtRecord>>,
+    /// The value of each parameter at entry, and the prologue's instructions
+    /// for it.
+    params: Vec<(ValueId, Range<usize>)>,
+    /// The phis `local_value` placed, with their local and block.
+    phis: FxHashMap<ValueId, (RLocalId, BlockId)>,
+}
+
+/// What lowering one MIR statement or terminator emitted, by instruction and
+/// block ids.
+struct StmtRecord {
+    insts: Range<usize>,
+    blocks: Range<usize>,
+    defs: Vec<(RLocalId, ValueId)>,
+    /// The block lowering went on in, with its last instruction then; none
+    /// when the statement ended its block.
+    end: Option<(BlockId, Option<InstId>)>,
 }
 
 /// A bounds check of a runtime index: `block` ends with the branch to the
@@ -1526,6 +1571,11 @@ impl<'ctx, 'db, 'a, I: LoweringInstSet + 'static> FunctionLowerer<'ctx, 'db, 'a,
         let mut fb = module.builder.func_builder::<InstInserter>(func_ref);
         let prologue_block = fb.append_block();
         let reachable_blocks = compute_reachable_blocks(&body);
+        let record = module.link2.is_some().then(|| FunctionRecord {
+            stmts: body.blocks.iter().map(|_| Vec::new()).collect(),
+            terminators: body.blocks.iter().map(|_| None).collect(),
+            ..FunctionRecord::default()
+        });
         let block_map = reachable_blocks
             .iter()
             .map(|reachable| reachable.then(|| fb.append_block()))
@@ -1568,6 +1618,7 @@ impl<'ctx, 'db, 'a, I: LoweringInstSet + 'static> FunctionLowerer<'ctx, 'db, 'a,
             shared_helper_index_by_block: FxHashMap::default(),
             pending_shared_helpers: Vec::new(),
             block_ends_with_payload: false,
+            record,
         })
     }
 
@@ -1610,6 +1661,7 @@ impl<'ctx, 'db, 'a, I: LoweringInstSet + 'static> FunctionLowerer<'ctx, 'db, 'a,
             for (stmt_idx, stmt) in lowered_stmts.iter().enumerate() {
                 let block_id = RBlockId::from_u32(idx as u32);
                 let watermark = self.inst_watermark();
+                self.record_start();
                 let lowered = self.lower_stmt(stmt).map_err(|err| {
                     self.with_body_context(
                         format!(
@@ -1625,6 +1677,9 @@ impl<'ctx, 'db, 'a, I: LoweringInstSet + 'static> FunctionLowerer<'ctx, 'db, 'a,
                     watermark,
                     self.runtime_stmt_origin(block_id, stmt_idx),
                 );
+                if let Some(stmt) = self.record_finish() {
+                    self.record.as_mut().expect("recording").stmts[idx].push(stmt);
+                }
                 if matches!(lowered, Lowered::Terminated) {
                     self.pending_enum_proof = None;
                     terminated = true;
@@ -1637,6 +1692,7 @@ impl<'ctx, 'db, 'a, I: LoweringInstSet + 'static> FunctionLowerer<'ctx, 'db, 'a,
             self.pending_enum_proof = None;
             let block_id = RBlockId::from_u32(idx as u32);
             let watermark = self.inst_watermark();
+            self.record_start();
             self.lower_terminator(&block.terminator).map_err(|err| {
                 self.with_body_context(
                     format!(
@@ -1649,12 +1705,256 @@ impl<'ctx, 'db, 'a, I: LoweringInstSet + 'static> FunctionLowerer<'ctx, 'db, 'a,
                 .wrap(err)
             })?;
             self.attach_origin_to_new_insts(watermark, self.runtime_terminator_origin(block_id));
+            if let Some(terminator) = self.record_finish() {
+                self.record.as_mut().expect("recording").terminators[idx] = Some(terminator);
+            }
         }
         self.attribute_single_user_shared_helpers();
         self.fb.seal_all();
         self.drop_dead_index_accesses();
+        if let Some(record) = self.record.take() {
+            let function = self.lowered_function(record);
+            self.module
+                .link2
+                .as_mut()
+                .expect("a recorded function's module records")
+                .push(function);
+        }
         self.fb.finish();
         Ok(())
+    }
+
+    /// Starts the record of a statement or terminator (link-2 record).
+    fn record_start(&mut self) {
+        let start = (self.inst_watermark(), self.fb.func.dfg.num_blocks());
+        if let Some(record) = &mut self.record {
+            record.start = start;
+            record.defs.clear();
+        }
+    }
+
+    /// The record of what lowering emitted since `record_start`.
+    fn record_finish(&mut self) -> Option<StmtRecord> {
+        let end = (self.inst_watermark(), self.fb.func.dfg.num_blocks());
+        let block = self.fb.current_block();
+        let last = block.and_then(|block| self.fb.last_inst_of(block));
+        let ended = last.is_some_and(|inst| self.fb.is_terminator(inst));
+        // Phis come first in a block: a block whose last instruction is one
+        // holds no other yet.
+        let last = last.filter(|inst| !self.fb.func.dfg.is_phi(*inst));
+        let record = self.record.as_mut()?;
+        Some(StmtRecord {
+            insts: record.start.0..end.0,
+            blocks: record.start.1..end.1,
+            defs: mem::take(&mut record.defs),
+            end: block.filter(|_| !ended).map(|block| (block, last)),
+        })
+    }
+
+    /// What lowering emitted for this function, by the module text's numbers
+    /// once the builder sealed its blocks: instructions by their place, values
+    /// as trivial phis resolve, and each phi with the local it was placed for.
+    fn lowered_function(&self, record: FunctionRecord) -> LoweredFunction<'db> {
+        let func = &self.fb.func;
+        let locals: FxHashMap<Variable, RLocalId> = self
+            .vars
+            .iter()
+            .map(|(local, var)| (*var, *local))
+            .collect();
+        let mut positions = FxHashMap::default();
+        let mut phi_positions = FxHashMap::default();
+        let mut phis = Vec::new();
+        for block in func.layout.iter_block() {
+            let (mut index, mut phi) = (0, 0);
+            for inst in func.layout.iter_inst(block) {
+                if func.dfg.is_phi(inst) {
+                    let value = func.dfg.inst_result(inst).expect("a phi has a result");
+                    // `local_value` placed this phi, or sealing did, for the
+                    // variable whose value in its block the builder records it as.
+                    let local = record
+                        .phis
+                        .get(&value)
+                        .map(|(local, _)| *local)
+                        .or_else(|| {
+                            let (var, _) = self
+                                .fb
+                                .block_var_defs(block)
+                                .find(|(_, def)| *def == value)?;
+                            locals.get(&var).copied()
+                        });
+                    phis.push(LoweredPhi {
+                        block: block.as_u32(),
+                        index: phi,
+                        value: value.as_u32(),
+                        local,
+                    });
+                    phi_positions.insert(
+                        inst,
+                        UPosition {
+                            block: block.as_u32(),
+                            index: phi,
+                        },
+                    );
+                    phi += 1;
+                } else if !func.dfg.is_terminator(inst) {
+                    positions.insert(
+                        inst,
+                        UPosition {
+                            block: block.as_u32(),
+                            index,
+                        },
+                    );
+                    index += 1;
+                }
+            }
+        }
+        let value = |value: ValueId| {
+            let value = self.fb.resolve_alias(value);
+            match func.dfg.value_imm(value) {
+                Some(imm) => {
+                    let (bits, word) = match imm {
+                        Immediate::I1(value) => (1, u8::from(value).to_string()),
+                        Immediate::I8(value) => (8, (value as u8).to_string()),
+                        Immediate::I16(value) => (16, (value as u16).to_string()),
+                        Immediate::I32(value) => (32, (value as u32).to_string()),
+                        Immediate::I64(value) => (64, (value as u64).to_string()),
+                        Immediate::I128(value) => (128, (value as u128).to_string()),
+                        Immediate::I256(value) => (256, value.to_u256().to_string()),
+                        Immediate::EnumTag { value, .. } => (0, value.to_u256().to_string()),
+                    };
+                    UValue::Imm { bits, word }
+                }
+                None => UValue::Value(value.as_u32()),
+            }
+        };
+        let insts = |range: Range<usize>| -> Vec<UPosition> {
+            range
+                .map(|index| InstId(index as u32))
+                .filter(|inst| !self.shared_helper_insts.contains(inst))
+                .filter_map(|inst| positions.get(&inst).copied())
+                .collect()
+        };
+        let helpers: FxHashSet<BlockId> = self.shared_helper_blocks.values().copied().collect();
+        let stmt = |stmt: StmtRecord| LoweredStmt {
+            // A phi among its instructions that no variable read placed.
+            phis: stmt
+                .insts
+                .clone()
+                .map(|index| InstId(index as u32))
+                .filter_map(|inst| {
+                    let position = phi_positions.get(&inst)?;
+                    let value = func.dfg.inst_result(inst)?;
+                    (!record.phis.contains_key(&value)).then_some(*position)
+                })
+                .collect(),
+            insts: insts(stmt.insts),
+            defs: stmt
+                .defs
+                .into_iter()
+                .map(|(local, defined)| (local, value(defined)))
+                .collect(),
+            blocks: stmt
+                .blocks
+                .map(|block| BlockId::from_u32(block as u32))
+                .filter(|block| func.layout.is_block_inserted(*block) && !helpers.contains(block))
+                .map(|block| block.as_u32())
+                .collect(),
+            end: stmt.end.and_then(|(block, last)| {
+                let index = match last {
+                    Some(inst) => positions.get(&inst)?.index + 1,
+                    None => 0,
+                };
+                func.layout.is_block_inserted(block).then_some(UPosition {
+                    block: block.as_u32(),
+                    index,
+                })
+            }),
+        };
+        let stmts: Vec<Vec<LoweredStmt>> = record
+            .stmts
+            .into_iter()
+            .map(|stmts| stmts.into_iter().map(&stmt).collect())
+            .collect();
+        let blocks = self
+            .block_map
+            .iter()
+            .zip(&stmts)
+            .map(|(first, stmts)| {
+                let Some(first) = first.filter(|block| func.layout.is_block_inserted(*block))
+                else {
+                    return Vec::new();
+                };
+                let mut chain = vec![first.as_u32()];
+                for end in stmts.iter().filter_map(|stmt| stmt.end) {
+                    if chain.last() != Some(&end.block) {
+                        chain.push(end.block);
+                    }
+                }
+                chain
+            })
+            .collect();
+        let mut slots: Vec<_> = self
+            .slot_roots
+            .iter()
+            .map(|(local, root)| {
+                let (root, object) = match root {
+                    SlotRoot::Object(root, _) => (*root, true),
+                    SlotRoot::Ptr(root, _) => (*root, false),
+                };
+                LoweredSlot {
+                    local: *local,
+                    value: value(root),
+                    object,
+                }
+            })
+            .collect();
+        slots.sort_by_key(|slot| slot.local);
+        let mut helper_blocks: Vec<_> = self
+            .shared_helper_blocks
+            .iter()
+            .filter(|(_, block)| func.layout.is_block_inserted(**block))
+            .map(|(kind, block)| {
+                let kind = match kind {
+                    SharedHelperKind::EmptyRevert => UHelper::EmptyRevert,
+                    SharedHelperKind::Panic(code) => UHelper::Panic(*code),
+                };
+                (block.as_u32(), kind)
+            })
+            .collect();
+        helper_blocks.sort_by_key(|(block, _)| *block);
+        let (params, param_insts) = record
+            .params
+            .into_iter()
+            .map(|(param, prologue)| (value(param), insts(prologue)))
+            .unzip();
+        let mut placed: Vec<_> = record
+            .phis
+            .iter()
+            .map(|(phi, (local, block))| PlacedPhi {
+                block: block.as_u32(),
+                local: *local,
+                value: value(*phi),
+            })
+            .collect();
+        placed.sort_by_key(|phi| (phi.block, phi.local));
+        LoweredFunction {
+            instance: self.body.owner,
+            symbol: self.module.function_symbol(self.body.owner),
+            params,
+            packed: self.module.argument_packs.contains_key(&self.body.owner),
+            param_insts,
+            slots,
+            blocks,
+            stmts,
+            terminators: record
+                .terminators
+                .into_iter()
+                .map(|terminator| terminator.map(stmt))
+                .collect(),
+            phis,
+            placed,
+            helpers: helper_blocks,
+        }
     }
 
     /// The SSA builder resolves a local's value only when it seals the
@@ -1894,12 +2194,17 @@ impl<'ctx, 'db, 'a, I: LoweringInstSet + 'static> FunctionLowerer<'ctx, 'db, 'a,
 
         let params = self.body.signature.params.clone();
         for (idx, param) in params.iter().enumerate() {
+            let start = self.inst_watermark();
             let local = param.local;
             let arg = self.body_signature_arg(idx)?;
             if self.slot_roots.contains_key(&local) {
                 self.store_whole_local(local, arg)?;
             } else if let Some(&var) = self.vars.get(&local) {
                 self.fb.def_var(var, arg);
+            }
+            let end = self.inst_watermark();
+            if let Some(record) = &mut self.record {
+                record.params.push((arg, start..end));
             }
         }
         Ok(())
@@ -3772,6 +4077,9 @@ impl<'ctx, 'db, 'a, I: LoweringInstSet + 'static> FunctionLowerer<'ctx, 'db, 'a,
                 })?;
             let value = self.coerce_value_to_ty(value, var_ty)?;
             self.fb.def_var(var, value);
+            if let Some(record) = &mut self.record {
+                record.defs.push((local, value));
+            }
             Ok(())
         } else {
             Ok(())
@@ -3867,7 +4175,22 @@ impl<'ctx, 'db, 'a, I: LoweringInstSet + 'static> FunctionLowerer<'ctx, 'db, 'a,
             .get(&local)
             .copied()
             .ok_or_else(|| LowerError::Internal(format!("missing variable for {local:?}")))?;
-        Ok(self.fb.use_var(var))
+        let first = self.inst_watermark();
+        let value = self.fb.use_var(var);
+        // No block is sealed while the body is lowered: a value no definition
+        // in this block gives is a phi the builder placed here for `var`.
+        if let Some(record) = &mut self.record
+            && let Some(block) = self.fb.current_block()
+            && self
+                .fb
+                .func
+                .dfg
+                .value_inst(value)
+                .is_some_and(|inst| inst.as_u32() as usize >= first)
+        {
+            record.phis.insert(value, (local, block));
+        }
+        Ok(value)
     }
 
     fn local_ty(&mut self, local: RLocalId) -> Result<Type, LowerError> {

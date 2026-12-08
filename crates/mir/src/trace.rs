@@ -201,7 +201,7 @@ pub fn emit_mir_facts<'db>(db: &'db dyn MirDb, package: RuntimePackage<'db>) -> 
                     .stmt_origins
                     .get(block_index)
                     .and_then(|origins| origins.get(stmt_index))
-                    .and_then(|origin| sem_origin_hir_key(*origin, hir_owner_key.as_ref()?))
+                    .and_then(|origin| sem_origin_hir_key(origin.sem, hir_owner_key.as_ref()?))
                 {
                     facts.push(TraceFact::OriginEdge(OriginEdgeFact::new(
                         stmt_key.clone(),
@@ -214,7 +214,7 @@ pub fn emit_mir_facts<'db>(db: &'db dyn MirDb, package: RuntimePackage<'db>) -> 
                     .get(block_index)
                     .and_then(|origins| origins.get(stmt_index))
                     .is_some_and(|origin| {
-                        matches!(origin, SemOrigin::Synthetic | SemOrigin::Body(_))
+                        matches!(origin.sem, SemOrigin::Synthetic | SemOrigin::Body(_))
                     })
                 {
                     for hir_key in &synthetic_context_hir_roots {
@@ -244,7 +244,7 @@ pub fn emit_mir_facts<'db>(db: &'db dyn MirDb, package: RuntimePackage<'db>) -> 
             if let Some(hir_key) = body
                 .terminator_origins
                 .get(block_index)
-                .and_then(|origin| sem_origin_hir_key(*origin, hir_owner_key.as_ref()?))
+                .and_then(|origin| sem_origin_hir_key(origin.sem, hir_owner_key.as_ref()?))
             {
                 facts.push(TraceFact::OriginEdge(OriginEdgeFact::new(
                     terminator_key.clone(),
@@ -255,7 +255,9 @@ pub fn emit_mir_facts<'db>(db: &'db dyn MirDb, package: RuntimePackage<'db>) -> 
             } else if body
                 .terminator_origins
                 .get(block_index)
-                .is_some_and(|origin| matches!(origin, SemOrigin::Synthetic | SemOrigin::Body(_)))
+                .is_some_and(|origin| {
+                    matches!(origin.sem, SemOrigin::Synthetic | SemOrigin::Body(_))
+                })
             {
                 for hir_key in &synthetic_context_hir_roots {
                     facts.push(TraceFact::OriginEdge(OriginEdgeFact::new(

@@ -1,5 +1,5 @@
 use dir_test::{Fixture, dir_test};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, io::IsTerminal, path::Path, process::Command};
 #[cfg(all(feature = "cranelift", native_host))]
 use std::{
@@ -5920,6 +5920,133 @@ fn test_cli_build_emit_spec_ir_records_provenance() {
                 .to_string()
         )
     );
+}
+
+#[test]
+fn test_cli_build_emit_link2_records_store_plans() {
+    let temp = tempdir().expect("tempdir");
+    let source = temp.path().join("store.fe");
+    fs::write(&source, SPEC_IR_STORE).expect("write source");
+    let out_dir = temp.path().join("out");
+    let (output, exit_code) = run_fe_main(&[
+        "build",
+        "--emit",
+        "link2,sidecar",
+        "--out-dir",
+        out_dir.to_str().expect("out utf8"),
+        source.to_str().expect("source utf8"),
+    ]);
+    assert_eq!(exit_code, 0, "fe build failed:\n{output}");
+    let record = read_json(&out_dir.join("Store.link2.json"));
+    let sidecar = read_json(&out_dir.join("Store.sidecar.json"));
+    assert_eq!(record["version"], 1);
+    // One plan for each function of the module the sidecar holds.
+    let mut functions: Vec<_> = sidecar["ir_unoptimized"]
+        .as_str()
+        .expect("module")
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("func ")?
+                .split('%')
+                .nth(1)?
+                .split('(')
+                .next()
+        })
+        .collect();
+    let plans = record["plans"].as_array().expect("plans");
+    let mut planned: Vec<_> = plans
+        .iter()
+        .map(|plan| plan["symbol"].as_str().expect("symbol"))
+        .collect();
+    functions.sort_unstable();
+    planned.sort_unstable();
+    assert_eq!(planned, functions);
+    let plan = |symbol: &str| {
+        plans
+            .iter()
+            .find(|plan| plan["symbol"] == symbol)
+            .unwrap_or_else(|| panic!("no plan of {symbol}"))
+    };
+    let at = |block: u32, start: u32, stop: u32| json!([{ "block": block, "start": start, "stop": stop }]);
+    // `Set { value } uses (mut stored) { stored = value }` is
+    // `func %__Store_recv_0_1(v0, v1) { block0: jump block1; block1: evm_sstore v1 v0; return; }`.
+    let word = json!({ "word": { "bits": 256, "signed": false } });
+    let set = plan("__Store_recv_0_1");
+    assert_eq!(
+        set["origin"],
+        json!({ "body": { "key": "store::Store::recv0::arm1", "params": [word], "unwinds": false } })
+    );
+    assert_eq!(
+        set["params"],
+        json!([
+            { "input": { "param": 0 }, "class": word },
+            { "input": { "effect": 0 }, "class": { "stateRef": "storage" } },
+        ])
+    );
+    assert_eq!(set["ret"], "erased");
+    assert_eq!(set["blocks"], json!([{ "n": 0, "u": [1] }]));
+    assert_eq!(
+        set["values"],
+        json!([{ "n": 0, "u": { "value": 0 } }, { "n": 1, "u": "erased" }])
+    );
+    assert_eq!(set["roots"], json!([{ "n": 0, "u": { "param": 1 } }]));
+    assert_eq!(
+        set["stmts"],
+        json!([{ "n": 0, "at": at(1, 0, 1) }, { "n": 1, "at": at(1, 1, 1) }])
+    );
+    assert_eq!(set["gaps"], json!([]));
+    // `Get -> u256 uses (stored) { stored }` loads with `v2 = evm_sload v0`.
+    let get = plan("__Store_recv_0_0");
+    assert_eq!(get["values"], json!([{ "n": 0, "u": { "value": 2 } }]));
+    assert_eq!(get["roots"], json!([{ "n": 0, "u": { "param": 0 } }]));
+    assert_eq!(get["stmts"], json!([{ "n": 0, "at": at(1, 0, 1) }]));
+    // In `init`, `define v1 = forward v0` emits nothing: `v1` is held where `v0` is.
+    let init = plan("__Store_init");
+    assert_eq!(
+        init["values"],
+        json!([
+            { "n": 0, "u": { "value": 0 } },
+            { "n": 1, "u": { "value": 0 } },
+            { "n": 2, "u": "erased" },
+        ])
+    );
+    assert_eq!(
+        init["stmts"],
+        json!([
+            { "n": 0, "at": at(1, 0, 0) },
+            { "n": 1, "at": at(1, 0, 1) },
+            { "n": 2, "at": at(1, 1, 1) },
+        ])
+    );
+    let bodies = record["bodies"].as_array().expect("bodies");
+    let arm = bodies
+        .iter()
+        .find(|body| body["key"] == "store::Store::recv0::arm1")
+        .expect("the arm's body");
+    assert_eq!(arm["exported"], true);
+    assert_eq!(arm["folds"], json!([]));
+    assert_eq!(arm["executable"], json!([{ "continues": [] }]));
+    assert_eq!(arm["correspondence"], json!([[0, 0], [1, 1]]));
+    // The library's `checked_tail` folds `!0`; a checked subtraction continues in a second block
+    // after the branch to its panic.
+    assert!(bodies.iter().any(|body| {
+        body["folds"].as_array().is_some_and(|folds| {
+            folds
+                .iter()
+                .any(|fold| fold["expr"]["unary"]["op"] == "bitNot")
+        })
+    }));
+    assert!(plans.iter().any(|plan| {
+        plan["helpers"].as_array().is_some_and(|helpers| {
+            helpers
+                .iter()
+                .any(|helper| helper["kind"] == json!({ "panic": 17 }))
+        }) && plan["blocks"].as_array().is_some_and(|blocks| {
+            blocks
+                .iter()
+                .any(|block| block["u"].as_array().is_some_and(|u| u.len() == 2))
+        })
+    }));
 }
 
 #[test]
