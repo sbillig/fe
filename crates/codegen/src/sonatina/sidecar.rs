@@ -64,8 +64,9 @@
 //!
 //! Version 15 changes `profile.passes`: `storage_forwarding` is gone (`load_store` always forwards
 //! storage reads), and `object_module_facts`, `scalarize_module_facts`, `sccp_removes_dead_calls`,
-//! `gvn_merges_calls`, `gvn_merges_object_reads` and `object_noalias_roots` join
-//! `return_data_size_bound` (`SidecarPassOptions`).
+//! `gvn_merges_calls`, `gvn_merges_object_reads`, `object_noalias_roots`, `calldata_size_bound`,
+//! `code_size_bound`, `ext_code_size_bound` and `msize_bound` join `return_data_size_bound`
+//! (`SidecarPassOptions`).
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -477,6 +478,14 @@ pub struct SidecarPassOptions {
     /// A `noalias` parameter is a root of the object memory of every pass that tracks objects;
     /// if not, no pass takes a parameter for `noalias`.
     pub object_noalias_roots: bool,
+    /// The largest calldata size, in bytes, that the range analysis assumes; `null` assumes nothing.
+    pub calldata_size_bound: Option<u64>,
+    /// The largest size of the running code, in bytes, that the range analysis assumes; `null` assumes nothing.
+    pub code_size_bound: Option<u64>,
+    /// The largest size of another account's code, in bytes, that the range analysis assumes; `null` assumes nothing.
+    pub ext_code_size_bound: Option<u64>,
+    /// The largest memory size, in bytes, that the range analysis assumes; `null` assumes nothing.
+    pub msize_bound: Option<u64>,
 }
 
 /// Sonatina's `InlinerConfig`, field for field.
@@ -553,6 +562,10 @@ impl From<&Profile> for SidecarProfile {
             gvn_merges_calls,
             gvn_merges_object_reads,
             object_noalias_roots,
+            calldata_size_bound,
+            code_size_bound,
+            ext_code_size_bound,
+            msize_bound,
         } = *passes;
         Self {
             name,
@@ -571,6 +584,10 @@ impl From<&Profile> for SidecarProfile {
                 gvn_merges_calls,
                 gvn_merges_object_reads,
                 object_noalias_roots,
+                calldata_size_bound,
+                code_size_bound,
+                ext_code_size_bound,
+                msize_bound,
             },
             late_cleanup: profile_name(*late_cleanup),
             stackify_search: match stackify_search {
@@ -2161,6 +2178,10 @@ mod tests {
                 "gvn_merges_calls": false,
                 "gvn_merges_object_reads": false,
                 "object_noalias_roots": false,
+                "calldata_size_bound": u64::MAX,
+                "code_size_bound": u64::MAX,
+                "ext_code_size_bound": null,
+                "msize_bound": null,
             })
         );
         assert_eq!(verified["late_cleanup"], "speed");
@@ -2192,6 +2213,10 @@ mod tests {
                 "gvn_merges_calls": true,
                 "gvn_merges_object_reads": true,
                 "object_noalias_roots": true,
+                "calldata_size_bound": 4611686018427387903u64,
+                "code_size_bound": 4611686018427387903u64,
+                "ext_code_size_bound": 4611686018427387903u64,
+                "msize_bound": 4611686018427387903u64,
             })
         );
 
