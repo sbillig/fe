@@ -665,26 +665,27 @@ fn plan_body<'db>(
         gaps.push(json!({ "kind": "valueWithoutDefinition", "n": defined }));
     }
 
-    // Roots: the parameter, object or variable that holds each.
+    // Roots: the object, parameter or variable that holds each. A rooted
+    // parameter's object holds it once the prologue stored it there.
     let slot = |local: RLocalId| function.slots.iter().find(|slot| slot.local == local);
     let mut roots = Vec::new();
     for (index, local) in sites.roots.iter().enumerate() {
         let held = match local {
             None => Some(json!("erased")),
             Some(local) => match (
-                param(*local),
                 body.locals.get(local.index()).map(|data| &data.root),
+                param(*local),
             ) {
-                (Some(UValue::Value(value)), _) => Some(json!({ "param": value })),
-                (_, Some(RuntimeLocalRoot::Slot(_))) => match slot(*local) {
+                (Some(RuntimeLocalRoot::Slot(_)), _) => match slot(*local) {
                     Some(slot) if slot.object => match &slot.value {
                         UValue::Value(value) => Some(json!({ "obj": value })),
                         UValue::Imm { .. } => None,
                     },
                     _ => None,
                 },
-                (_, Some(RuntimeLocalRoot::None)) if erased(*local) => Some(json!("erased")),
-                (_, Some(RuntimeLocalRoot::None)) => Some(json!("ssa")),
+                (_, Some(UValue::Value(value))) => Some(json!({ "param": value })),
+                (Some(RuntimeLocalRoot::None), _) if erased(*local) => Some(json!("erased")),
+                (Some(RuntimeLocalRoot::None), _) => Some(json!("ssa")),
                 _ => None,
             },
         };
