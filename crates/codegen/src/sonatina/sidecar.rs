@@ -69,6 +69,7 @@ use driver::DriverDataBase;
 use hir::hir_def::TopLevelMod;
 use mir::{RuntimePackage, build_runtime_package};
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use sonatina_codegen::{
     OptLevel as SonatinaOptLevel, Profile,
     isa::evm::{ImmediateMaterializationMode, LateCleanupProfile},
@@ -110,8 +111,9 @@ pub struct SonatinaSidecar {
     /// The module as Fe hands it to Sonatina, before the optimizer runs, in the same format.
     pub ir_unoptimized: String,
     pub sections: Vec<SidecarSection>,
-    /// How the module optimizer made `ir` from `ir_unoptimized`.
-    pub module_steps: SidecarModuleSteps,
+    /// How the module optimizer made `ir` from `ir_unoptimized`: a `SidecarModuleSteps`, written
+    /// on one line, as the check of `SonatinaSidecar::new` read it back.
+    pub module_steps: Box<RawValue>,
 }
 
 /// The record of the module optimizer (`ModuleSteps` of Sonatina): replaying its passes in order
@@ -1909,16 +1911,19 @@ impl SonatinaSidecar {
                 })
             })
             .collect::<Result<_, LowerError>>()?;
-        // The record replays as written: read back from its JSON, as a reader reads it.
-        let module_steps = SidecarModuleSteps::from(&texts.module_steps);
-        serde_json::to_string(&module_steps)
-            .and_then(|json| serde_json::from_str::<SidecarModuleSteps>(&json))
+        // The record replays as written: read back from its JSON, as a reader reads it. The
+        // sidecar keeps that JSON as it is, which the pretty printing of the rest would make about
+        // four times as large.
+        let module_steps = serde_json::to_string(&SidecarModuleSteps::from(&texts.module_steps))
+            .and_then(RawValue::from_string)
             .map_err(|error| error.to_string())
-            .and_then(ModuleSteps::try_from)
-            .and_then(|steps| {
-                steps
+            .and_then(|json| {
+                let read = serde_json::from_str::<SidecarModuleSteps>(json.get())
+                    .map_err(|error| error.to_string())?;
+                ModuleSteps::try_from(read)?
                     .check(&texts.unoptimized, &texts.optimized)
-                    .map_err(|error| error.to_string())
+                    .map_err(|error| error.to_string())?;
+                Ok(json)
             })
             .map_err(|error| {
                 LowerError::Internal(format!(

@@ -29,7 +29,7 @@ sonatina-verifier.workspace = true
 smallvec.workspace = true
 smallvec1.workspace = true
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+serde_json = { version = "1.0", features = ["raw_value"] }
 tracing.workspace = true
 
 [dev-dependencies]
