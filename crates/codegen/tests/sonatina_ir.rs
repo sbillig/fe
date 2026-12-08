@@ -446,7 +446,7 @@ fn checked_sidecars(
             }
         }
         let json: Value = serde_json::from_str(&serde_json::to_string(sidecar).unwrap()).unwrap();
-        assert_eq!(json["version"], 14);
+        assert_eq!(json["version"], 15);
         assert_eq!(json["profile"]["name"], format!("O{level}"));
         assert_eq!(json["profile"]["level"], format!("O{level}"));
         for section in array(&json["sections"]) {

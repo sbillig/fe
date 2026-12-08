@@ -61,6 +61,10 @@
 //! Version 14 adds `profile`, the Sonatina profile the object was compiled at, and `module_steps`,
 //! the record of the module optimizer: the steps from `ir_unoptimized` to `ir`
 //! (`SidecarModuleSteps`).
+//!
+//! Version 15 changes `profile.passes`: `storage_forwarding` is gone (`load_store` always forwards
+//! storage reads), and `object_module_facts`, `scalarize_module_facts`, `sccp_removes_dead_calls`
+//! and `gvn_merges_calls` join `return_data_size_bound` (`SidecarPassOptions`).
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -98,7 +102,7 @@ use super::{
 use crate::{Optimization, runtime_package::ensure_runtime_package_has_roots};
 
 /// The version of the sidecar format, raised with each change to it.
-pub const SIDECAR_VERSION: u32 = 14;
+pub const SIDECAR_VERSION: u32 = 15;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SonatinaSidecar {
@@ -452,11 +456,20 @@ pub struct SidecarModuleStep {
     pub passes: Vec<&'static str>,
 }
 
-/// What the function passes may assume and forward (Sonatina `PassOptions`).
+/// What the function passes may assume, know and merge (Sonatina `PassOptions`).
 #[derive(Debug, Clone, Serialize)]
 pub struct SidecarPassOptions {
+    /// The range analysis bounds the return data size.
     pub return_data_size_bound: bool,
-    pub storage_forwarding: bool,
+    /// `object_load_store` reads the module's object facts; if not, its steps in the module
+    /// record are of its function alone and the `obj_load_store` pass of a section is empty.
+    pub object_module_facts: bool,
+    /// `aggregate_scalarize` reads the module's object facts.
+    pub scalarize_module_facts: bool,
+    /// The dead-code removal of `sccp` removes calls; if not, it keeps every call.
+    pub sccp_removes_dead_calls: bool,
+    /// `gvn` merges equal calls without effects; if not, every call has a class of its own.
+    pub gvn_merges_calls: bool,
 }
 
 /// Sonatina's `InlinerConfig`, field for field.
@@ -527,7 +540,10 @@ impl From<&Profile> for SidecarProfile {
         } = profile;
         let PassOptions {
             return_data_size_bound,
-            storage_forwarding,
+            object_module_facts,
+            scalarize_module_facts,
+            sccp_removes_dead_calls,
+            gvn_merges_calls,
         } = *passes;
         Self {
             name,
@@ -540,7 +556,10 @@ impl From<&Profile> for SidecarProfile {
             module: module.into(),
             passes: SidecarPassOptions {
                 return_data_size_bound,
-                storage_forwarding,
+                object_module_facts,
+                scalarize_module_facts,
+                sccp_removes_dead_calls,
+                gvn_merges_calls,
             },
             late_cleanup: profile_name(*late_cleanup),
             stackify_search: match stackify_search {
@@ -2123,7 +2142,13 @@ mod tests {
         assert_eq!(verified["level"], "O1");
         assert_eq!(
             verified["passes"],
-            json!({"return_data_size_bound": false, "storage_forwarding": false})
+            json!({
+                "return_data_size_bound": false,
+                "object_module_facts": false,
+                "scalarize_module_facts": false,
+                "sccp_removes_dead_calls": false,
+                "gvn_merges_calls": false,
+            })
         );
         assert_eq!(verified["late_cleanup"], "speed");
         assert_eq!(verified["stackify_search"], "greedy_wide");
@@ -2143,6 +2168,17 @@ mod tests {
                 .unwrap()
                 .contains(&json!("cfg_cleanup"))
         }));
+
+        assert_eq!(
+            json(&SonatinaOptLevel::O1.profile())["passes"],
+            json!({
+                "return_data_size_bound": true,
+                "object_module_facts": true,
+                "scalarize_module_facts": true,
+                "sccp_removes_dead_calls": true,
+                "gvn_merges_calls": true,
+            })
+        );
 
         let o0 = json(&SonatinaOptLevel::O0.profile());
         assert_eq!(o0["name"], "O0");
