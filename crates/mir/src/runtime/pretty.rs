@@ -636,6 +636,7 @@ fn format_terminator<'db>(db: &'db dyn MirDb, term: &RTerminator<'db>) -> String
             format_local_id(*offset),
             format_local_id(*len)
         ),
+        RTerminator::ReturnWord { word } => format!("return_word {}", format_local_id(*word)),
         RTerminator::ReturnCode { offset, len } => format!(
             "return_code {}, {}",
             format_local_id(*offset),

@@ -263,6 +263,7 @@ define_runtime_intrinsics! {
     Revert => (Std, ["evm", "ops", "revert"]),
     RevertEmpty => (Std, ["evm", "ops", "revert_empty"]),
     ReturnData => (Std, ["evm", "ops", "return_data"]),
+    ReturnWord => (Std, ["evm", "ops", "return_word"]),
     SelfDestruct => (Std, ["evm", "ops", "selfdestruct"]),
     Stop => (Std, ["evm", "ops", "stop"]),
     Panic => (Core, ["panic"]),

@@ -255,6 +255,20 @@ pub trait Encode<A: Abi>: AbiSize {
     /// Writes the ABI payload of `self` into `out`, which holds
     /// `self.payload_size()` bytes.
     fn encode(self, _ out: AbiFrame)
+
+    /// The payload of a static `self` whose head is one word, as that word.
+    ///
+    /// By default `encode` writes it into a fresh word, which is read back.
+    /// The word types, and the records with one field that the compiler
+    /// derives `Encode` for, give the word without memory.
+    fn encode_word(self) -> u256 {
+        let out = ptr::FixedMemBuffer<32>::alloc()
+        unsafe {
+            // The fresh buffer is zeroed, and only the encoding writes it.
+            self.encode(AbiFrame::from_raw_parts(ptr: out.ptr(), len: 32))
+            load_word(out.ptr())
+        }
+    }
 }
 
 /// The bytes an ABI encoding writes: `len` bytes in linear memory.
@@ -2157,6 +2171,11 @@ impl<A: Abi> Encode<A> for u256 {
     fn encode(self, _ out: AbiFrame) {
         out.store_word(at: 0, value: self)
     }
+
+    #[inline(always)]
+    fn encode_word(self) -> u256 {
+        self
+    }
 }
 
 impl<A: Abi, const N: usize> Decode<A> for String<N> {
@@ -2288,6 +2307,11 @@ impl<A: Abi> Encode<A> for bool {
     fn encode(self, _ out: AbiFrame) {
         out.store_word(at: 0, value: self as u256)
     }
+
+    #[inline(always)]
+    fn encode_word(self) -> u256 {
+        self as u256
+    }
 }
 
 impl<A: Abi> Decode<A> for u8 {
@@ -2305,6 +2329,11 @@ impl<A: Abi> Encode<A> for u8 {
     #[inline(always)]
     fn encode(self, _ out: AbiFrame) {
         out.store_word(at: 0, value: self as u256)
+    }
+
+    #[inline(always)]
+    fn encode_word(self) -> u256 {
+        self as u256
     }
 }
 
@@ -2324,6 +2353,11 @@ impl<A: Abi> Encode<A> for u16 {
     fn encode(self, _ out: AbiFrame) {
         out.store_word(at: 0, value: self as u256)
     }
+
+    #[inline(always)]
+    fn encode_word(self) -> u256 {
+        self as u256
+    }
 }
 
 impl<A: Abi> Decode<A> for u32 {
@@ -2341,6 +2375,11 @@ impl<A: Abi> Encode<A> for u32 {
     #[inline(always)]
     fn encode(self, _ out: AbiFrame) {
         out.store_word(at: 0, value: self as u256)
+    }
+
+    #[inline(always)]
+    fn encode_word(self) -> u256 {
+        self as u256
     }
 }
 
@@ -2360,6 +2399,11 @@ impl<A: Abi> Encode<A> for u64 {
     fn encode(self, _ out: AbiFrame) {
         out.store_word(at: 0, value: self as u256)
     }
+
+    #[inline(always)]
+    fn encode_word(self) -> u256 {
+        self as u256
+    }
 }
 
 impl<A: Abi> Decode<A> for u128 {
@@ -2377,6 +2421,11 @@ impl<A: Abi> Encode<A> for u128 {
     #[inline(always)]
     fn encode(self, _ out: AbiFrame) {
         out.store_word(at: 0, value: self as u256)
+    }
+
+    #[inline(always)]
+    fn encode_word(self) -> u256 {
+        self as u256
     }
 }
 
@@ -2396,6 +2445,11 @@ impl<A: Abi> Encode<A> for i8 {
     fn encode(self, _ out: AbiFrame) {
         out.store_word(at: 0, value: self.downcast_unchecked())
     }
+
+    #[inline(always)]
+    fn encode_word(self) -> u256 {
+        self.downcast_unchecked()
+    }
 }
 
 impl<A: Abi> Decode<A> for i16 {
@@ -2413,6 +2467,11 @@ impl<A: Abi> Encode<A> for i16 {
     #[inline(always)]
     fn encode(self, _ out: AbiFrame) {
         out.store_word(at: 0, value: self.downcast_unchecked())
+    }
+
+    #[inline(always)]
+    fn encode_word(self) -> u256 {
+        self.downcast_unchecked()
     }
 }
 
@@ -2432,6 +2491,11 @@ impl<A: Abi> Encode<A> for i32 {
     fn encode(self, _ out: AbiFrame) {
         out.store_word(at: 0, value: self.downcast_unchecked())
     }
+
+    #[inline(always)]
+    fn encode_word(self) -> u256 {
+        self.downcast_unchecked()
+    }
 }
 
 impl<A: Abi> Decode<A> for i64 {
@@ -2450,6 +2514,11 @@ impl<A: Abi> Encode<A> for i64 {
     fn encode(self, _ out: AbiFrame) {
         out.store_word(at: 0, value: self.downcast_unchecked())
     }
+
+    #[inline(always)]
+    fn encode_word(self) -> u256 {
+        self.downcast_unchecked()
+    }
 }
 
 impl<A: Abi> Decode<A> for i128 {
@@ -2467,6 +2536,11 @@ impl<A: Abi> Encode<A> for i128 {
     #[inline(always)]
     fn encode(self, _ out: AbiFrame) {
         out.store_word(at: 0, value: self.downcast_unchecked())
+    }
+
+    #[inline(always)]
+    fn encode_word(self) -> u256 {
+        self.downcast_unchecked()
     }
 }
 
@@ -2487,6 +2561,11 @@ impl<A: Abi> Encode<A> for i256 {
     #[inline(always)]
     fn encode(self, _ out: AbiFrame) {
         out.store_word(at: 0, value: self.downcast_unchecked())
+    }
+
+    #[inline(always)]
+    fn encode_word(self) -> u256 {
+        self.downcast_unchecked()
     }
 }
 
@@ -2514,6 +2593,11 @@ impl<A: Abi> Encode<A> for usize {
     #[inline(always)]
     fn encode(self, _ out: AbiFrame) {
         out.store_word(at: 0, value: self as u256)
+    }
+
+    #[inline(always)]
+    fn encode_word(self) -> u256 {
+        self as u256
     }
 }
 
@@ -2543,6 +2627,11 @@ impl<A: Abi> Encode<A> for isize {
     #[inline(always)]
     fn encode(self, _ out: AbiFrame) {
         out.store_word(at: 0, value: self.downcast_unchecked())
+    }
+
+    #[inline(always)]
+    fn encode_word(self) -> u256 {
+        self.downcast_unchecked()
     }
 }
 

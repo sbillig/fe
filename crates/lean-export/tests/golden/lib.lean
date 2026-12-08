@@ -161,6 +161,10 @@ def u256_IS_DYNAMIC : FeM Bool := do
 def u256_HEAD_SIZE : FeM UInt256 := do
   return UInt256.ofNat 32
 
+/-- `<u256 as Encode>::encode_word` -/
+def u256_encode_word_Sol (self : UInt256) : FeM UInt256 := do
+  return self
+
 /-- `<u64 as Bounded>::max` -/
 def u64_max : FeM UInt256 := do
   return UInt256.ofNat 18446744073709551615
@@ -671,69 +675,76 @@ def Evm_return_value_Sol_u256 (value : UInt256) : FeM Empty := do
   -- if !T::IS_DYNAMIC {
   let v2 ← u256_IS_DYNAMIC
   if !v2 then
-    -- if T::HEAD_SIZE <= 32 {
+    -- if T::HEAD_SIZE == 32 {
     let v4 ← u256_HEAD_SIZE
-    if decide (v4.toNat ≤ (UInt256.ofNat 32).toNat) then
-      -- let out = ptr::FixedMemBuffer<32>::alloc()
-      let out_7 ← FixedMemBuffer_alloc_32
-      out_r0 := out_7
-      -- value.encode(AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE))
-      let v10 ← FixedMemBuffer_ptr_32 out_r0
-      let v11 ← u256_HEAD_SIZE
-      let v12 ← AbiFrame_from_raw_parts v10 v11
-      r4 := v12
-      let _ ← u256_encode_Sol value r4
-      -- self.return_data(
-      let v16 ← FixedMemBuffer_ptr_32 out_r0
-      let v17 ← u256_HEAD_SIZE
-      let v18 ← downcast_unchecked_u256_usize v17
-      let v19 ← MemSlice_from_raw_parts_ref_u8 v16 v18
-      let v22 ← Evm_return_data v19
-      nomatch v22
+    if decide (v4 = (UInt256.ofNat 32)) then
+      -- ops::return_word(value.encode_word())
+      let v7 ← u256_encode_word_Sol value
+      let v8 ← returnWord v7
+      nomatch v8
     else
-      let v23 ← u256_HEAD_SIZE
-      if decide (v23.toNat ≤ (UInt256.ofNat 64).toNat) then
-        -- let out = ptr::FixedMemBuffer<64>::alloc()
-        let out_26 ← FixedMemBuffer_alloc_64
-        out_r1 := out_26
+      let v9 ← u256_HEAD_SIZE
+      if decide (v9.toNat < (UInt256.ofNat 32).toNat) then
+        -- let out = ptr::FixedMemBuffer<32>::alloc()
+        let out_12 ← FixedMemBuffer_alloc_32
+        out_r0 := out_12
         -- value.encode(AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE))
-        let v29 ← FixedMemBuffer_ptr_64 out_r1
-        let v30 ← u256_HEAD_SIZE
-        let v31 ← AbiFrame_from_raw_parts v29 v30
-        r5 := v31
-        let _ ← u256_encode_Sol value r5
+        let v15 ← FixedMemBuffer_ptr_32 out_r0
+        let v16 ← u256_HEAD_SIZE
+        let v17 ← AbiFrame_from_raw_parts v15 v16
+        r4 := v17
+        let _ ← u256_encode_Sol value r4
         -- self.return_data(
-        let v35 ← FixedMemBuffer_ptr_64 out_r1
-        let v36 ← u256_HEAD_SIZE
-        let v37 ← downcast_unchecked_u256_usize v36
-        let v38 ← MemSlice_from_raw_parts_ref_u8 v35 v37
-        let v41 ← Evm_return_data v38
-        nomatch v41
+        let v21 ← FixedMemBuffer_ptr_32 out_r0
+        let v22 ← u256_HEAD_SIZE
+        let v23 ← downcast_unchecked_u256_usize v22
+        let v24 ← MemSlice_from_raw_parts_ref_u8 v21 v23
+        let v27 ← Evm_return_data v24
+        nomatch v27
       else
-        -- let out = MemBuffer::new(T::HEAD_SIZE.downcast_unchecked())
-        let v42 ← u256_HEAD_SIZE
-        let v43 ← downcast_unchecked_u256_usize v42
-        let out_44 ← MemBuffer_new v43
-        out_r2 := out_44
-        -- AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE)
-        let v47 ← MemBuffer_ptr out_r2
-        let v48 ← u256_HEAD_SIZE
-        let v49 ← AbiFrame_from_raw_parts v47 v48
-        r6 := v49
-        -- value.encode(unsafe { AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE) })
-        let _ ← u256_encode_Sol value r6
-        -- self.return_data(data: out.span())
-        let v53 ← MemBuffer_span_ref out_r2
-        let v56 ← Evm_return_data v53
-        nomatch v56
+        let v28 ← u256_HEAD_SIZE
+        if decide (v28.toNat ≤ (UInt256.ofNat 64).toNat) then
+          -- let out = ptr::FixedMemBuffer<64>::alloc()
+          let out_31 ← FixedMemBuffer_alloc_64
+          out_r1 := out_31
+          -- value.encode(AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE))
+          let v34 ← FixedMemBuffer_ptr_64 out_r1
+          let v35 ← u256_HEAD_SIZE
+          let v36 ← AbiFrame_from_raw_parts v34 v35
+          r5 := v36
+          let _ ← u256_encode_Sol value r5
+          -- self.return_data(
+          let v40 ← FixedMemBuffer_ptr_64 out_r1
+          let v41 ← u256_HEAD_SIZE
+          let v42 ← downcast_unchecked_u256_usize v41
+          let v43 ← MemSlice_from_raw_parts_ref_u8 v40 v42
+          let v46 ← Evm_return_data v43
+          nomatch v46
+        else
+          -- let out = MemBuffer::new(T::HEAD_SIZE.downcast_unchecked())
+          let v47 ← u256_HEAD_SIZE
+          let v48 ← downcast_unchecked_u256_usize v47
+          let out_49 ← MemBuffer_new v48
+          out_r2 := out_49
+          -- AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE)
+          let v52 ← MemBuffer_ptr out_r2
+          let v53 ← u256_HEAD_SIZE
+          let v54 ← AbiFrame_from_raw_parts v52 v53
+          r6 := v54
+          -- value.encode(unsafe { AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE) })
+          let _ ← u256_encode_Sol value r6
+          -- self.return_data(data: out.span())
+          let v58 ← MemBuffer_span_ref out_r2
+          let v61 ← Evm_return_data v58
+          nomatch v61
   else
     -- let out = encode_return_alloc<A, T>(value)
-    let out_57 ← encode_return_alloc_Sol_u256 value
-    out_r3 := out_57
+    let out_62 ← encode_return_alloc_Sol_u256 value
+    out_r3 := out_62
     -- self.return_bytes(data: out.span())
-    let v60 ← MemBuffer_span_ref out_r3
-    let v63 ← Evm_return_bytes v60
-    nomatch v63
+    let v65 ← MemBuffer_span_ref out_r3
+    let v68 ← Evm_return_bytes v65
+    nomatch v68
 
 /-- `<CallData as ByteSource>::word_at` -/
 def CallData_word_at (self : CallData) (byte_offset : UInt256) : FeM UInt256 := do
@@ -1456,6 +1467,10 @@ def bool_IS_DYNAMIC : FeM Bool := do
 def bool_HEAD_SIZE : FeM UInt256 := do
   return UInt256.ofNat 32
 
+/-- `<bool as Encode>::encode_word` -/
+def bool_encode_word_Sol (self : Bool) : FeM UInt256 := do
+  return Bool.toUInt256 self
+
 /-- `<bool as Encode>::encode` -/
 def bool_encode_Sol (self : Bool) (out : AbiFrame) : FeM Unit := do
   -- out.store_word(at: 0, value: self as u256)
@@ -1607,69 +1622,76 @@ def Evm_return_value_Sol_bool (value : Bool) : FeM Empty := do
   -- if !T::IS_DYNAMIC {
   let v2 ← bool_IS_DYNAMIC
   if !v2 then
-    -- if T::HEAD_SIZE <= 32 {
+    -- if T::HEAD_SIZE == 32 {
     let v4 ← bool_HEAD_SIZE
-    if decide (v4.toNat ≤ (UInt256.ofNat 32).toNat) then
-      -- let out = ptr::FixedMemBuffer<32>::alloc()
-      let out_7 ← FixedMemBuffer_alloc_32
-      out_r0 := out_7
-      -- value.encode(AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE))
-      let v10 ← FixedMemBuffer_ptr_32 out_r0
-      let v11 ← bool_HEAD_SIZE
-      let v12 ← AbiFrame_from_raw_parts v10 v11
-      r4 := v12
-      let _ ← bool_encode_Sol value r4
-      -- self.return_data(
-      let v16 ← FixedMemBuffer_ptr_32 out_r0
-      let v17 ← bool_HEAD_SIZE
-      let v18 ← downcast_unchecked_u256_usize v17
-      let v19 ← MemSlice_from_raw_parts_ref_u8 v16 v18
-      let v22 ← Evm_return_data v19
-      nomatch v22
+    if decide (v4 = (UInt256.ofNat 32)) then
+      -- ops::return_word(value.encode_word())
+      let v7 ← bool_encode_word_Sol value
+      let v8 ← returnWord v7
+      nomatch v8
     else
-      let v23 ← bool_HEAD_SIZE
-      if decide (v23.toNat ≤ (UInt256.ofNat 64).toNat) then
-        -- let out = ptr::FixedMemBuffer<64>::alloc()
-        let out_26 ← FixedMemBuffer_alloc_64
-        out_r1 := out_26
+      let v9 ← bool_HEAD_SIZE
+      if decide (v9.toNat < (UInt256.ofNat 32).toNat) then
+        -- let out = ptr::FixedMemBuffer<32>::alloc()
+        let out_12 ← FixedMemBuffer_alloc_32
+        out_r0 := out_12
         -- value.encode(AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE))
-        let v29 ← FixedMemBuffer_ptr_64 out_r1
-        let v30 ← bool_HEAD_SIZE
-        let v31 ← AbiFrame_from_raw_parts v29 v30
-        r5 := v31
-        let _ ← bool_encode_Sol value r5
+        let v15 ← FixedMemBuffer_ptr_32 out_r0
+        let v16 ← bool_HEAD_SIZE
+        let v17 ← AbiFrame_from_raw_parts v15 v16
+        r4 := v17
+        let _ ← bool_encode_Sol value r4
         -- self.return_data(
-        let v35 ← FixedMemBuffer_ptr_64 out_r1
-        let v36 ← bool_HEAD_SIZE
-        let v37 ← downcast_unchecked_u256_usize v36
-        let v38 ← MemSlice_from_raw_parts_ref_u8 v35 v37
-        let v41 ← Evm_return_data v38
-        nomatch v41
+        let v21 ← FixedMemBuffer_ptr_32 out_r0
+        let v22 ← bool_HEAD_SIZE
+        let v23 ← downcast_unchecked_u256_usize v22
+        let v24 ← MemSlice_from_raw_parts_ref_u8 v21 v23
+        let v27 ← Evm_return_data v24
+        nomatch v27
       else
-        -- let out = MemBuffer::new(T::HEAD_SIZE.downcast_unchecked())
-        let v42 ← bool_HEAD_SIZE
-        let v43 ← downcast_unchecked_u256_usize v42
-        let out_44 ← MemBuffer_new v43
-        out_r2 := out_44
-        -- AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE)
-        let v47 ← MemBuffer_ptr out_r2
-        let v48 ← bool_HEAD_SIZE
-        let v49 ← AbiFrame_from_raw_parts v47 v48
-        r6 := v49
-        -- value.encode(unsafe { AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE) })
-        let _ ← bool_encode_Sol value r6
-        -- self.return_data(data: out.span())
-        let v53 ← MemBuffer_span_ref out_r2
-        let v56 ← Evm_return_data v53
-        nomatch v56
+        let v28 ← bool_HEAD_SIZE
+        if decide (v28.toNat ≤ (UInt256.ofNat 64).toNat) then
+          -- let out = ptr::FixedMemBuffer<64>::alloc()
+          let out_31 ← FixedMemBuffer_alloc_64
+          out_r1 := out_31
+          -- value.encode(AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE))
+          let v34 ← FixedMemBuffer_ptr_64 out_r1
+          let v35 ← bool_HEAD_SIZE
+          let v36 ← AbiFrame_from_raw_parts v34 v35
+          r5 := v36
+          let _ ← bool_encode_Sol value r5
+          -- self.return_data(
+          let v40 ← FixedMemBuffer_ptr_64 out_r1
+          let v41 ← bool_HEAD_SIZE
+          let v42 ← downcast_unchecked_u256_usize v41
+          let v43 ← MemSlice_from_raw_parts_ref_u8 v40 v42
+          let v46 ← Evm_return_data v43
+          nomatch v46
+        else
+          -- let out = MemBuffer::new(T::HEAD_SIZE.downcast_unchecked())
+          let v47 ← bool_HEAD_SIZE
+          let v48 ← downcast_unchecked_u256_usize v47
+          let out_49 ← MemBuffer_new v48
+          out_r2 := out_49
+          -- AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE)
+          let v52 ← MemBuffer_ptr out_r2
+          let v53 ← bool_HEAD_SIZE
+          let v54 ← AbiFrame_from_raw_parts v52 v53
+          r6 := v54
+          -- value.encode(unsafe { AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE) })
+          let _ ← bool_encode_Sol value r6
+          -- self.return_data(data: out.span())
+          let v58 ← MemBuffer_span_ref out_r2
+          let v61 ← Evm_return_data v58
+          nomatch v61
   else
     -- let out = encode_return_alloc<A, T>(value)
-    let out_57 ← encode_return_alloc_Sol_bool value
-    out_r3 := out_57
+    let out_62 ← encode_return_alloc_Sol_bool value
+    out_r3 := out_62
     -- self.return_bytes(data: out.span())
-    let v60 ← MemBuffer_span_ref out_r3
-    let v63 ← Evm_return_bytes v60
-    nomatch v63
+    let v65 ← MemBuffer_span_ref out_r3
+    let v68 ← Evm_return_bytes v65
+    nomatch v68
 
 /-- `<(u256, u256) as AbiSize>::HEAD_SIZE` -/
 def tuple_HEAD_SIZE_u256_u256 : FeM UInt256 := do
@@ -2487,6 +2509,37 @@ def DynString_encode_Sol (self : DynString) (out : AbiFrame) : FeM Unit := do
   let _ ← AbiFrame_copy_from out (UInt256.ofNat 0) v3
   return ()
 
+/-- `core::abi::load_word` -/
+def load_word (ptr : UInt256) : FeM UInt256 := do
+  -- *ptr::cast<u8, u256>(ptr)
+  let v1 ← cast_u8_u256 ptr
+  let v2 ← mload v1
+  return v2
+
+/-- `<FixedMemBuffer<32> as Drop>::drop` -/
+def FixedMemBuffer_drop_32 (self : FixedMemBuffer_32) : FeM Unit := do
+  -- dealloc(self.ptr)
+  let _ ← dealloc_u8 self.ptr
+  return ()
+
+/-- `core::abi::Encode::encode_word<DynString, Sol>` -/
+def encode_word_DynString_Sol (self : DynString) : FeM UInt256 := do
+  let mut out : FixedMemBuffer_32 := default
+  let mut r1 : AbiFrame := default
+  -- let out = ptr::FixedMemBuffer<32>::alloc()
+  let out_1 ← FixedMemBuffer_alloc_32
+  out := out_1
+  -- self.encode(AbiFrame::from_raw_parts(ptr: out.ptr(), len: 32))
+  let v4 ← FixedMemBuffer_ptr_32 out
+  let v6 ← AbiFrame_from_raw_parts v4 (UInt256.ofNat 32)
+  r1 := v6
+  let _ ← DynString_encode_Sol self r1
+  -- load_word(out.ptr())
+  let v10 ← FixedMemBuffer_ptr_32 out
+  let v11 ← load_word v10
+  let _ ← FixedMemBuffer_drop_32 out
+  return v11
+
 /-- A `const` block in `core::abi::AbiSize::{fn_body}`, at `<DynString>` -/
 def const_DynString : FeM Bool := do
   return false
@@ -2641,70 +2694,77 @@ def Evm_return_value_Sol_DynString (value : DynString) : FeM Empty := do
   -- if !T::IS_DYNAMIC {
   let v1 ← DynString_IS_DYNAMIC
   if !v1 then
-    -- if T::HEAD_SIZE <= 32 {
+    -- if T::HEAD_SIZE == 32 {
     let v3 ← DynString_HEAD_SIZE
-    if decide (v3.toNat ≤ (UInt256.ofNat 32).toNat) then
-      -- let out = ptr::FixedMemBuffer<32>::alloc()
-      let out_6 ← FixedMemBuffer_alloc_32
-      out_r1 := out_6
-      -- value.encode(AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE))
-      let v9 ← FixedMemBuffer_ptr_32 out_r1
-      let v10 ← DynString_HEAD_SIZE
-      let v11 ← AbiFrame_from_raw_parts v9 v10
-      r5 := v11
-      let _ ← DynString_encode_Sol value r5
-      -- self.return_data(
-      let v16 ← FixedMemBuffer_ptr_32 out_r1
-      let v17 ← DynString_HEAD_SIZE
-      let v18 ← downcast_unchecked_u256_usize v17
-      let v19 ← MemSlice_from_raw_parts_ref_u8 v16 v18
-      let v22 ← Evm_return_data v19
-      nomatch v22
+    if decide (v3 = (UInt256.ofNat 32)) then
+      -- ops::return_word(value.encode_word())
+      let v7 ← encode_word_DynString_Sol value
+      let v8 ← returnWord v7
+      nomatch v8
     else
-      let v23 ← DynString_HEAD_SIZE
-      if decide (v23.toNat ≤ (UInt256.ofNat 64).toNat) then
-        -- let out = ptr::FixedMemBuffer<64>::alloc()
-        let out_26 ← FixedMemBuffer_alloc_64
-        out_r2 := out_26
+      let v9 ← DynString_HEAD_SIZE
+      if decide (v9.toNat < (UInt256.ofNat 32).toNat) then
+        -- let out = ptr::FixedMemBuffer<32>::alloc()
+        let out_12 ← FixedMemBuffer_alloc_32
+        out_r1 := out_12
         -- value.encode(AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE))
-        let v29 ← FixedMemBuffer_ptr_64 out_r2
-        let v30 ← DynString_HEAD_SIZE
-        let v31 ← AbiFrame_from_raw_parts v29 v30
-        r6 := v31
-        let _ ← DynString_encode_Sol value r6
+        let v15 ← FixedMemBuffer_ptr_32 out_r1
+        let v16 ← DynString_HEAD_SIZE
+        let v17 ← AbiFrame_from_raw_parts v15 v16
+        r5 := v17
+        let _ ← DynString_encode_Sol value r5
         -- self.return_data(
-        let v36 ← FixedMemBuffer_ptr_64 out_r2
-        let v37 ← DynString_HEAD_SIZE
-        let v38 ← downcast_unchecked_u256_usize v37
-        let v39 ← MemSlice_from_raw_parts_ref_u8 v36 v38
-        let v42 ← Evm_return_data v39
-        nomatch v42
+        let v22 ← FixedMemBuffer_ptr_32 out_r1
+        let v23 ← DynString_HEAD_SIZE
+        let v24 ← downcast_unchecked_u256_usize v23
+        let v25 ← MemSlice_from_raw_parts_ref_u8 v22 v24
+        let v28 ← Evm_return_data v25
+        nomatch v28
       else
-        -- let out = MemBuffer::new(T::HEAD_SIZE.downcast_unchecked())
-        let v43 ← DynString_HEAD_SIZE
-        let v44 ← downcast_unchecked_u256_usize v43
-        let out_45 ← MemBuffer_new v44
-        out_r3 := out_45
-        -- AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE)
-        let v48 ← MemBuffer_ptr out_r3
-        let v49 ← DynString_HEAD_SIZE
-        let v50 ← AbiFrame_from_raw_parts v48 v49
-        r7 := v50
-        -- value.encode(unsafe { AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE) })
-        let _ ← DynString_encode_Sol value r7
-        -- self.return_data(data: out.span())
-        let v55 ← MemBuffer_span_ref out_r3
-        let v58 ← Evm_return_data v55
-        nomatch v58
+        let v29 ← DynString_HEAD_SIZE
+        if decide (v29.toNat ≤ (UInt256.ofNat 64).toNat) then
+          -- let out = ptr::FixedMemBuffer<64>::alloc()
+          let out_32 ← FixedMemBuffer_alloc_64
+          out_r2 := out_32
+          -- value.encode(AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE))
+          let v35 ← FixedMemBuffer_ptr_64 out_r2
+          let v36 ← DynString_HEAD_SIZE
+          let v37 ← AbiFrame_from_raw_parts v35 v36
+          r6 := v37
+          let _ ← DynString_encode_Sol value r6
+          -- self.return_data(
+          let v42 ← FixedMemBuffer_ptr_64 out_r2
+          let v43 ← DynString_HEAD_SIZE
+          let v44 ← downcast_unchecked_u256_usize v43
+          let v45 ← MemSlice_from_raw_parts_ref_u8 v42 v44
+          let v48 ← Evm_return_data v45
+          nomatch v48
+        else
+          -- let out = MemBuffer::new(T::HEAD_SIZE.downcast_unchecked())
+          let v49 ← DynString_HEAD_SIZE
+          let v50 ← downcast_unchecked_u256_usize v49
+          let out_51 ← MemBuffer_new v50
+          out_r3 := out_51
+          -- AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE)
+          let v54 ← MemBuffer_ptr out_r3
+          let v55 ← DynString_HEAD_SIZE
+          let v56 ← AbiFrame_from_raw_parts v54 v55
+          r7 := v56
+          -- value.encode(unsafe { AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE) })
+          let _ ← DynString_encode_Sol value r7
+          -- self.return_data(data: out.span())
+          let v61 ← MemBuffer_span_ref out_r3
+          let v64 ← Evm_return_data v61
+          nomatch v64
   else
     -- let out = encode_return_alloc<A, T>(value)
-    let value_59 := value
-    let out_61 ← encode_return_alloc_Sol_DynString value_59
-    out_r4 := out_61
+    let value_65 := value
+    let out_67 ← encode_return_alloc_Sol_DynString value_65
+    out_r4 := out_67
     -- self.return_bytes(data: out.span())
-    let v64 ← MemBuffer_span_ref out_r4
-    let v67 ← Evm_return_bytes v64
-    nomatch v67
+    let v70 ← MemBuffer_span_ref out_r4
+    let v73 ← Evm_return_bytes v70
+    nomatch v73
 
 /-- `<u8 as AbiSize>::IS_DYNAMIC` -/
 def u8_IS_DYNAMIC : FeM Bool := do
@@ -2713,6 +2773,10 @@ def u8_IS_DYNAMIC : FeM Bool := do
 /-- `<u8 as AbiSize>::HEAD_SIZE` -/
 def u8_HEAD_SIZE : FeM UInt256 := do
   return UInt256.ofNat 32
+
+/-- `<u8 as Encode>::encode_word` -/
+def u8_encode_word_Sol (self : UInt256) : FeM UInt256 := do
+  return self
 
 /-- `<u8 as Encode>::encode` -/
 def u8_encode_Sol (self : UInt256) (out : AbiFrame) : FeM Unit := do
@@ -2865,69 +2929,76 @@ def Evm_return_value_Sol_u8 (value : UInt256) : FeM Empty := do
   -- if !T::IS_DYNAMIC {
   let v2 ← u8_IS_DYNAMIC
   if !v2 then
-    -- if T::HEAD_SIZE <= 32 {
+    -- if T::HEAD_SIZE == 32 {
     let v4 ← u8_HEAD_SIZE
-    if decide (v4.toNat ≤ (UInt256.ofNat 32).toNat) then
-      -- let out = ptr::FixedMemBuffer<32>::alloc()
-      let out_7 ← FixedMemBuffer_alloc_32
-      out_r0 := out_7
-      -- value.encode(AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE))
-      let v10 ← FixedMemBuffer_ptr_32 out_r0
-      let v11 ← u8_HEAD_SIZE
-      let v12 ← AbiFrame_from_raw_parts v10 v11
-      r4 := v12
-      let _ ← u8_encode_Sol value r4
-      -- self.return_data(
-      let v16 ← FixedMemBuffer_ptr_32 out_r0
-      let v17 ← u8_HEAD_SIZE
-      let v18 ← downcast_unchecked_u256_usize v17
-      let v19 ← MemSlice_from_raw_parts_ref_u8 v16 v18
-      let v22 ← Evm_return_data v19
-      nomatch v22
+    if decide (v4 = (UInt256.ofNat 32)) then
+      -- ops::return_word(value.encode_word())
+      let v7 ← u8_encode_word_Sol value
+      let v8 ← returnWord v7
+      nomatch v8
     else
-      let v23 ← u8_HEAD_SIZE
-      if decide (v23.toNat ≤ (UInt256.ofNat 64).toNat) then
-        -- let out = ptr::FixedMemBuffer<64>::alloc()
-        let out_26 ← FixedMemBuffer_alloc_64
-        out_r1 := out_26
+      let v9 ← u8_HEAD_SIZE
+      if decide (v9.toNat < (UInt256.ofNat 32).toNat) then
+        -- let out = ptr::FixedMemBuffer<32>::alloc()
+        let out_12 ← FixedMemBuffer_alloc_32
+        out_r0 := out_12
         -- value.encode(AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE))
-        let v29 ← FixedMemBuffer_ptr_64 out_r1
-        let v30 ← u8_HEAD_SIZE
-        let v31 ← AbiFrame_from_raw_parts v29 v30
-        r5 := v31
-        let _ ← u8_encode_Sol value r5
+        let v15 ← FixedMemBuffer_ptr_32 out_r0
+        let v16 ← u8_HEAD_SIZE
+        let v17 ← AbiFrame_from_raw_parts v15 v16
+        r4 := v17
+        let _ ← u8_encode_Sol value r4
         -- self.return_data(
-        let v35 ← FixedMemBuffer_ptr_64 out_r1
-        let v36 ← u8_HEAD_SIZE
-        let v37 ← downcast_unchecked_u256_usize v36
-        let v38 ← MemSlice_from_raw_parts_ref_u8 v35 v37
-        let v41 ← Evm_return_data v38
-        nomatch v41
+        let v21 ← FixedMemBuffer_ptr_32 out_r0
+        let v22 ← u8_HEAD_SIZE
+        let v23 ← downcast_unchecked_u256_usize v22
+        let v24 ← MemSlice_from_raw_parts_ref_u8 v21 v23
+        let v27 ← Evm_return_data v24
+        nomatch v27
       else
-        -- let out = MemBuffer::new(T::HEAD_SIZE.downcast_unchecked())
-        let v42 ← u8_HEAD_SIZE
-        let v43 ← downcast_unchecked_u256_usize v42
-        let out_44 ← MemBuffer_new v43
-        out_r2 := out_44
-        -- AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE)
-        let v47 ← MemBuffer_ptr out_r2
-        let v48 ← u8_HEAD_SIZE
-        let v49 ← AbiFrame_from_raw_parts v47 v48
-        r6 := v49
-        -- value.encode(unsafe { AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE) })
-        let _ ← u8_encode_Sol value r6
-        -- self.return_data(data: out.span())
-        let v53 ← MemBuffer_span_ref out_r2
-        let v56 ← Evm_return_data v53
-        nomatch v56
+        let v28 ← u8_HEAD_SIZE
+        if decide (v28.toNat ≤ (UInt256.ofNat 64).toNat) then
+          -- let out = ptr::FixedMemBuffer<64>::alloc()
+          let out_31 ← FixedMemBuffer_alloc_64
+          out_r1 := out_31
+          -- value.encode(AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE))
+          let v34 ← FixedMemBuffer_ptr_64 out_r1
+          let v35 ← u8_HEAD_SIZE
+          let v36 ← AbiFrame_from_raw_parts v34 v35
+          r5 := v36
+          let _ ← u8_encode_Sol value r5
+          -- self.return_data(
+          let v40 ← FixedMemBuffer_ptr_64 out_r1
+          let v41 ← u8_HEAD_SIZE
+          let v42 ← downcast_unchecked_u256_usize v41
+          let v43 ← MemSlice_from_raw_parts_ref_u8 v40 v42
+          let v46 ← Evm_return_data v43
+          nomatch v46
+        else
+          -- let out = MemBuffer::new(T::HEAD_SIZE.downcast_unchecked())
+          let v47 ← u8_HEAD_SIZE
+          let v48 ← downcast_unchecked_u256_usize v47
+          let out_49 ← MemBuffer_new v48
+          out_r2 := out_49
+          -- AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE)
+          let v52 ← MemBuffer_ptr out_r2
+          let v53 ← u8_HEAD_SIZE
+          let v54 ← AbiFrame_from_raw_parts v52 v53
+          r6 := v54
+          -- value.encode(unsafe { AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE) })
+          let _ ← u8_encode_Sol value r6
+          -- self.return_data(data: out.span())
+          let v58 ← MemBuffer_span_ref out_r2
+          let v61 ← Evm_return_data v58
+          nomatch v61
   else
     -- let out = encode_return_alloc<A, T>(value)
-    let out_57 ← encode_return_alloc_Sol_u8 value
-    out_r3 := out_57
+    let out_62 ← encode_return_alloc_Sol_u8 value
+    out_r3 := out_62
     -- self.return_bytes(data: out.span())
-    let v60 ← MemBuffer_span_ref out_r3
-    let v63 ← Evm_return_bytes v60
-    nomatch v63
+    let v65 ← MemBuffer_span_ref out_r3
+    let v68 ← Evm_return_bytes v65
+    nomatch v68
 
 inductive Option_usize where
   | None
@@ -3271,6 +3342,10 @@ def storage_at_mut_Evm_u256 (slot : UInt256) : FeM Place := do
   let v2 := (Place.mk .storage slot)
   return v2
 
+/-- `<Address as Encode>::encode_word` -/
+def Address_encode_word_Sol (self : UInt256) : FeM UInt256 := do
+  return self
+
 /-- `<Address as Encode>::encode` -/
 def Address_encode_Sol (self : UInt256) (out : AbiFrame) : FeM Unit := do
   -- out.store_word(at: 0, value: self.inner)
@@ -3416,72 +3491,79 @@ def Evm_return_value_Sol_Address (value : UInt256) : FeM Empty := do
   -- if !T::IS_DYNAMIC {
   let v1 ← Address_IS_DYNAMIC
   if !v1 then
-    -- if T::HEAD_SIZE <= 32 {
+    -- if T::HEAD_SIZE == 32 {
     let v3 ← Address_HEAD_SIZE
-    if decide (v3.toNat ≤ (UInt256.ofNat 32).toNat) then
-      -- let out = ptr::FixedMemBuffer<32>::alloc()
-      let out_6 ← FixedMemBuffer_alloc_32
-      out_r1 := out_6
-      -- value.encode(AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE))
-      let v9 ← FixedMemBuffer_ptr_32 out_r1
-      let v10 ← Address_HEAD_SIZE
-      let v11 ← AbiFrame_from_raw_parts v9 v10
-      r5 := v11
-      let value_12 := value
-      let _ ← Address_encode_Sol value_12 r5
-      -- self.return_data(
-      let v16 ← FixedMemBuffer_ptr_32 out_r1
-      let v17 ← Address_HEAD_SIZE
-      let v18 ← downcast_unchecked_u256_usize v17
-      let v19 ← MemSlice_from_raw_parts_ref_u8 v16 v18
-      let v22 ← Evm_return_data v19
-      nomatch v22
+    if decide (v3 = (UInt256.ofNat 32)) then
+      -- ops::return_word(value.encode_word())
+      let v7 ← Address_encode_word_Sol value
+      let v8 ← returnWord v7
+      nomatch v8
     else
-      let v23 ← Address_HEAD_SIZE
-      if decide (v23.toNat ≤ (UInt256.ofNat 64).toNat) then
-        -- let out = ptr::FixedMemBuffer<64>::alloc()
-        let out_26 ← FixedMemBuffer_alloc_64
-        out_r2 := out_26
+      let v9 ← Address_HEAD_SIZE
+      if decide (v9.toNat < (UInt256.ofNat 32).toNat) then
+        -- let out = ptr::FixedMemBuffer<32>::alloc()
+        let out_12 ← FixedMemBuffer_alloc_32
+        out_r1 := out_12
         -- value.encode(AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE))
-        let v29 ← FixedMemBuffer_ptr_64 out_r2
-        let v30 ← Address_HEAD_SIZE
-        let v31 ← AbiFrame_from_raw_parts v29 v30
-        r6 := v31
-        let value_32 := value
-        let _ ← Address_encode_Sol value_32 r6
+        let v15 ← FixedMemBuffer_ptr_32 out_r1
+        let v16 ← Address_HEAD_SIZE
+        let v17 ← AbiFrame_from_raw_parts v15 v16
+        r5 := v17
+        let value_18 := value
+        let _ ← Address_encode_Sol value_18 r5
         -- self.return_data(
-        let v36 ← FixedMemBuffer_ptr_64 out_r2
-        let v37 ← Address_HEAD_SIZE
-        let v38 ← downcast_unchecked_u256_usize v37
-        let v39 ← MemSlice_from_raw_parts_ref_u8 v36 v38
-        let v42 ← Evm_return_data v39
-        nomatch v42
+        let v22 ← FixedMemBuffer_ptr_32 out_r1
+        let v23 ← Address_HEAD_SIZE
+        let v24 ← downcast_unchecked_u256_usize v23
+        let v25 ← MemSlice_from_raw_parts_ref_u8 v22 v24
+        let v28 ← Evm_return_data v25
+        nomatch v28
       else
-        -- let out = MemBuffer::new(T::HEAD_SIZE.downcast_unchecked())
-        let v43 ← Address_HEAD_SIZE
-        let v44 ← downcast_unchecked_u256_usize v43
-        let out_45 ← MemBuffer_new v44
-        out_r3 := out_45
-        -- AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE)
-        let v48 ← MemBuffer_ptr out_r3
-        let v49 ← Address_HEAD_SIZE
-        let v50 ← AbiFrame_from_raw_parts v48 v49
-        r7 := v50
-        -- value.encode(unsafe { AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE) })
-        let value_51 := value
-        let _ ← Address_encode_Sol value_51 r7
-        -- self.return_data(data: out.span())
-        let v55 ← MemBuffer_span_ref out_r3
-        let v58 ← Evm_return_data v55
-        nomatch v58
+        let v29 ← Address_HEAD_SIZE
+        if decide (v29.toNat ≤ (UInt256.ofNat 64).toNat) then
+          -- let out = ptr::FixedMemBuffer<64>::alloc()
+          let out_32 ← FixedMemBuffer_alloc_64
+          out_r2 := out_32
+          -- value.encode(AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE))
+          let v35 ← FixedMemBuffer_ptr_64 out_r2
+          let v36 ← Address_HEAD_SIZE
+          let v37 ← AbiFrame_from_raw_parts v35 v36
+          r6 := v37
+          let value_38 := value
+          let _ ← Address_encode_Sol value_38 r6
+          -- self.return_data(
+          let v42 ← FixedMemBuffer_ptr_64 out_r2
+          let v43 ← Address_HEAD_SIZE
+          let v44 ← downcast_unchecked_u256_usize v43
+          let v45 ← MemSlice_from_raw_parts_ref_u8 v42 v44
+          let v48 ← Evm_return_data v45
+          nomatch v48
+        else
+          -- let out = MemBuffer::new(T::HEAD_SIZE.downcast_unchecked())
+          let v49 ← Address_HEAD_SIZE
+          let v50 ← downcast_unchecked_u256_usize v49
+          let out_51 ← MemBuffer_new v50
+          out_r3 := out_51
+          -- AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE)
+          let v54 ← MemBuffer_ptr out_r3
+          let v55 ← Address_HEAD_SIZE
+          let v56 ← AbiFrame_from_raw_parts v54 v55
+          r7 := v56
+          -- value.encode(unsafe { AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE) })
+          let value_57 := value
+          let _ ← Address_encode_Sol value_57 r7
+          -- self.return_data(data: out.span())
+          let v61 ← MemBuffer_span_ref out_r3
+          let v64 ← Evm_return_data v61
+          nomatch v64
   else
     -- let out = encode_return_alloc<A, T>(value)
-    let out_60 ← encode_return_alloc_Sol_Address value
-    out_r4 := out_60
+    let out_66 ← encode_return_alloc_Sol_Address value
+    out_r4 := out_66
     -- self.return_bytes(data: out.span())
-    let v63 ← MemBuffer_span_ref out_r4
-    let v66 ← Evm_return_bytes v63
-    nomatch v66
+    let v69 ← MemBuffer_span_ref out_r4
+    let v72 ← Evm_return_bytes v69
+    nomatch v72
 
 structure Range_Known_1_Known_4 where
   start : Unit
@@ -3798,6 +3880,24 @@ def tuple_encode_Sol_bool_u256_u256 (self : (Bool × UInt256 × UInt256)) (out :
   let _ ← encode_field_Sol_u256 self.snd.snd out (head1 + v10) tails
   return ()
 
+/-- `core::abi::Encode::encode_word<(bool, u256, u256), Sol>` -/
+def encode_word_tuple_bool_u256_u256_Sol (self : (Bool × UInt256 × UInt256)) : FeM UInt256 := do
+  let mut out : FixedMemBuffer_32 := default
+  let mut r1 : AbiFrame := default
+  -- let out = ptr::FixedMemBuffer<32>::alloc()
+  let out_1 ← FixedMemBuffer_alloc_32
+  out := out_1
+  -- self.encode(AbiFrame::from_raw_parts(ptr: out.ptr(), len: 32))
+  let v4 ← FixedMemBuffer_ptr_32 out
+  let v6 ← AbiFrame_from_raw_parts v4 (UInt256.ofNat 32)
+  r1 := v6
+  let _ ← tuple_encode_Sol_bool_u256_u256 self r1
+  -- load_word(out.ptr())
+  let v10 ← FixedMemBuffer_ptr_32 out
+  let v11 ← load_word v10
+  let _ ← FixedMemBuffer_drop_32 out
+  return v11
+
 /-- `<(bool, u256, u256) as AbiSize>::IS_PARAM_LIST` -/
 def tuple_IS_PARAM_LIST_bool_u256_u256 : FeM Bool := do
   return true
@@ -3960,69 +4060,76 @@ def Evm_return_value_Sol_tuple_bool_u256_u256 (value : (Bool × UInt256 × UInt2
   -- if !T::IS_DYNAMIC {
   let v1 ← tuple_IS_DYNAMIC_bool_u256_u256
   if !v1 then
-    -- if T::HEAD_SIZE <= 32 {
+    -- if T::HEAD_SIZE == 32 {
     let v3 ← tuple_HEAD_SIZE_bool_u256_u256
-    if decide (v3.toNat ≤ (UInt256.ofNat 32).toNat) then
-      -- let out = ptr::FixedMemBuffer<32>::alloc()
-      let out_6 ← FixedMemBuffer_alloc_32
-      out_r1 := out_6
-      -- value.encode(AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE))
-      let v9 ← FixedMemBuffer_ptr_32 out_r1
-      let v10 ← tuple_HEAD_SIZE_bool_u256_u256
-      let v11 ← AbiFrame_from_raw_parts v9 v10
-      r5 := v11
-      let _ ← tuple_encode_Sol_bool_u256_u256 value r5
-      -- self.return_data(
-      let v16 ← FixedMemBuffer_ptr_32 out_r1
-      let v17 ← tuple_HEAD_SIZE_bool_u256_u256
-      let v18 ← downcast_unchecked_u256_usize v17
-      let v19 ← MemSlice_from_raw_parts_ref_u8 v16 v18
-      let v22 ← Evm_return_data v19
-      nomatch v22
+    if decide (v3 = (UInt256.ofNat 32)) then
+      -- ops::return_word(value.encode_word())
+      let v7 ← encode_word_tuple_bool_u256_u256_Sol value
+      let v8 ← returnWord v7
+      nomatch v8
     else
-      let v23 ← tuple_HEAD_SIZE_bool_u256_u256
-      if decide (v23.toNat ≤ (UInt256.ofNat 64).toNat) then
-        -- let out = ptr::FixedMemBuffer<64>::alloc()
-        let out_26 ← FixedMemBuffer_alloc_64
-        out_r2 := out_26
+      let v9 ← tuple_HEAD_SIZE_bool_u256_u256
+      if decide (v9.toNat < (UInt256.ofNat 32).toNat) then
+        -- let out = ptr::FixedMemBuffer<32>::alloc()
+        let out_12 ← FixedMemBuffer_alloc_32
+        out_r1 := out_12
         -- value.encode(AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE))
-        let v29 ← FixedMemBuffer_ptr_64 out_r2
-        let v30 ← tuple_HEAD_SIZE_bool_u256_u256
-        let v31 ← AbiFrame_from_raw_parts v29 v30
-        r6 := v31
-        let _ ← tuple_encode_Sol_bool_u256_u256 value r6
+        let v15 ← FixedMemBuffer_ptr_32 out_r1
+        let v16 ← tuple_HEAD_SIZE_bool_u256_u256
+        let v17 ← AbiFrame_from_raw_parts v15 v16
+        r5 := v17
+        let _ ← tuple_encode_Sol_bool_u256_u256 value r5
         -- self.return_data(
-        let v36 ← FixedMemBuffer_ptr_64 out_r2
-        let v37 ← tuple_HEAD_SIZE_bool_u256_u256
-        let v38 ← downcast_unchecked_u256_usize v37
-        let v39 ← MemSlice_from_raw_parts_ref_u8 v36 v38
-        let v42 ← Evm_return_data v39
-        nomatch v42
+        let v22 ← FixedMemBuffer_ptr_32 out_r1
+        let v23 ← tuple_HEAD_SIZE_bool_u256_u256
+        let v24 ← downcast_unchecked_u256_usize v23
+        let v25 ← MemSlice_from_raw_parts_ref_u8 v22 v24
+        let v28 ← Evm_return_data v25
+        nomatch v28
       else
-        -- let out = MemBuffer::new(T::HEAD_SIZE.downcast_unchecked())
-        let v43 ← tuple_HEAD_SIZE_bool_u256_u256
-        let v44 ← downcast_unchecked_u256_usize v43
-        let out_45 ← MemBuffer_new v44
-        out_r3 := out_45
-        -- AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE)
-        let v48 ← MemBuffer_ptr out_r3
-        let v49 ← tuple_HEAD_SIZE_bool_u256_u256
-        let v50 ← AbiFrame_from_raw_parts v48 v49
-        r7 := v50
-        -- value.encode(unsafe { AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE) })
-        let _ ← tuple_encode_Sol_bool_u256_u256 value r7
-        -- self.return_data(data: out.span())
-        let v55 ← MemBuffer_span_ref out_r3
-        let v58 ← Evm_return_data v55
-        nomatch v58
+        let v29 ← tuple_HEAD_SIZE_bool_u256_u256
+        if decide (v29.toNat ≤ (UInt256.ofNat 64).toNat) then
+          -- let out = ptr::FixedMemBuffer<64>::alloc()
+          let out_32 ← FixedMemBuffer_alloc_64
+          out_r2 := out_32
+          -- value.encode(AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE))
+          let v35 ← FixedMemBuffer_ptr_64 out_r2
+          let v36 ← tuple_HEAD_SIZE_bool_u256_u256
+          let v37 ← AbiFrame_from_raw_parts v35 v36
+          r6 := v37
+          let _ ← tuple_encode_Sol_bool_u256_u256 value r6
+          -- self.return_data(
+          let v42 ← FixedMemBuffer_ptr_64 out_r2
+          let v43 ← tuple_HEAD_SIZE_bool_u256_u256
+          let v44 ← downcast_unchecked_u256_usize v43
+          let v45 ← MemSlice_from_raw_parts_ref_u8 v42 v44
+          let v48 ← Evm_return_data v45
+          nomatch v48
+        else
+          -- let out = MemBuffer::new(T::HEAD_SIZE.downcast_unchecked())
+          let v49 ← tuple_HEAD_SIZE_bool_u256_u256
+          let v50 ← downcast_unchecked_u256_usize v49
+          let out_51 ← MemBuffer_new v50
+          out_r3 := out_51
+          -- AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE)
+          let v54 ← MemBuffer_ptr out_r3
+          let v55 ← tuple_HEAD_SIZE_bool_u256_u256
+          let v56 ← AbiFrame_from_raw_parts v54 v55
+          r7 := v56
+          -- value.encode(unsafe { AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE) })
+          let _ ← tuple_encode_Sol_bool_u256_u256 value r7
+          -- self.return_data(data: out.span())
+          let v61 ← MemBuffer_span_ref out_r3
+          let v64 ← Evm_return_data v61
+          nomatch v64
   else
     -- let out = encode_return_alloc<A, T>(value)
-    let out_60 ← encode_return_alloc_Sol_tuple_bool_u256_u256 value
-    out_r4 := out_60
+    let out_66 ← encode_return_alloc_Sol_tuple_bool_u256_u256 value
+    out_r4 := out_66
     -- self.return_bytes(data: out.span())
-    let v63 ← MemBuffer_span_ref out_r4
-    let v66 ← Evm_return_bytes v63
-    nomatch v66
+    let v69 ← MemBuffer_span_ref out_r4
+    let v72 ← Evm_return_bytes v69
+    nomatch v72
 
 inductive Option_array_u256_2 where
   | None
@@ -5886,6 +5993,24 @@ def decode_msg_field_from_Sol_FixedBytes_32_CallData (input : CallData) (base : 
     let v8 ← decode_field_from_Sol_FixedBytes_32_CallData input base head_pos
     return v8
 
+/-- `core::abi::Encode::encode_word<Bytes, Sol>` -/
+def encode_word_Bytes_Sol (self : Bytes) : FeM UInt256 := do
+  let mut out : FixedMemBuffer_32 := default
+  let mut r1 : AbiFrame := default
+  -- let out = ptr::FixedMemBuffer<32>::alloc()
+  let out_1 ← FixedMemBuffer_alloc_32
+  out := out_1
+  -- self.encode(AbiFrame::from_raw_parts(ptr: out.ptr(), len: 32))
+  let v4 ← FixedMemBuffer_ptr_32 out
+  let v6 ← AbiFrame_from_raw_parts v4 (UInt256.ofNat 32)
+  r1 := v6
+  let _ ← Bytes_encode_Sol self r1
+  -- load_word(out.ptr())
+  let v10 ← FixedMemBuffer_ptr_32 out
+  let v11 ← load_word v10
+  let _ ← FixedMemBuffer_drop_32 out
+  return v11
+
 /-- A `const` block in `core::abi::AbiSize::{fn_body}`, at `<Bytes>` -/
 def const_Bytes : FeM Bool := do
   return false
@@ -5990,70 +6115,77 @@ def Evm_return_value_Sol_Bytes (value : Bytes) : FeM Empty := do
   -- if !T::IS_DYNAMIC {
   let v1 ← Bytes_IS_DYNAMIC
   if !v1 then
-    -- if T::HEAD_SIZE <= 32 {
+    -- if T::HEAD_SIZE == 32 {
     let v3 ← Bytes_HEAD_SIZE
-    if decide (v3.toNat ≤ (UInt256.ofNat 32).toNat) then
-      -- let out = ptr::FixedMemBuffer<32>::alloc()
-      let out_6 ← FixedMemBuffer_alloc_32
-      out_r1 := out_6
-      -- value.encode(AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE))
-      let v9 ← FixedMemBuffer_ptr_32 out_r1
-      let v10 ← Bytes_HEAD_SIZE
-      let v11 ← AbiFrame_from_raw_parts v9 v10
-      r5 := v11
-      let _ ← Bytes_encode_Sol value r5
-      -- self.return_data(
-      let v16 ← FixedMemBuffer_ptr_32 out_r1
-      let v17 ← Bytes_HEAD_SIZE
-      let v18 ← downcast_unchecked_u256_usize v17
-      let v19 ← MemSlice_from_raw_parts_ref_u8 v16 v18
-      let v22 ← Evm_return_data v19
-      nomatch v22
+    if decide (v3 = (UInt256.ofNat 32)) then
+      -- ops::return_word(value.encode_word())
+      let v7 ← encode_word_Bytes_Sol value
+      let v8 ← returnWord v7
+      nomatch v8
     else
-      let v23 ← Bytes_HEAD_SIZE
-      if decide (v23.toNat ≤ (UInt256.ofNat 64).toNat) then
-        -- let out = ptr::FixedMemBuffer<64>::alloc()
-        let out_26 ← FixedMemBuffer_alloc_64
-        out_r2 := out_26
+      let v9 ← Bytes_HEAD_SIZE
+      if decide (v9.toNat < (UInt256.ofNat 32).toNat) then
+        -- let out = ptr::FixedMemBuffer<32>::alloc()
+        let out_12 ← FixedMemBuffer_alloc_32
+        out_r1 := out_12
         -- value.encode(AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE))
-        let v29 ← FixedMemBuffer_ptr_64 out_r2
-        let v30 ← Bytes_HEAD_SIZE
-        let v31 ← AbiFrame_from_raw_parts v29 v30
-        r6 := v31
-        let _ ← Bytes_encode_Sol value r6
+        let v15 ← FixedMemBuffer_ptr_32 out_r1
+        let v16 ← Bytes_HEAD_SIZE
+        let v17 ← AbiFrame_from_raw_parts v15 v16
+        r5 := v17
+        let _ ← Bytes_encode_Sol value r5
         -- self.return_data(
-        let v36 ← FixedMemBuffer_ptr_64 out_r2
-        let v37 ← Bytes_HEAD_SIZE
-        let v38 ← downcast_unchecked_u256_usize v37
-        let v39 ← MemSlice_from_raw_parts_ref_u8 v36 v38
-        let v42 ← Evm_return_data v39
-        nomatch v42
+        let v22 ← FixedMemBuffer_ptr_32 out_r1
+        let v23 ← Bytes_HEAD_SIZE
+        let v24 ← downcast_unchecked_u256_usize v23
+        let v25 ← MemSlice_from_raw_parts_ref_u8 v22 v24
+        let v28 ← Evm_return_data v25
+        nomatch v28
       else
-        -- let out = MemBuffer::new(T::HEAD_SIZE.downcast_unchecked())
-        let v43 ← Bytes_HEAD_SIZE
-        let v44 ← downcast_unchecked_u256_usize v43
-        let out_45 ← MemBuffer_new v44
-        out_r3 := out_45
-        -- AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE)
-        let v48 ← MemBuffer_ptr out_r3
-        let v49 ← Bytes_HEAD_SIZE
-        let v50 ← AbiFrame_from_raw_parts v48 v49
-        r7 := v50
-        -- value.encode(unsafe { AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE) })
-        let _ ← Bytes_encode_Sol value r7
-        -- self.return_data(data: out.span())
-        let v55 ← MemBuffer_span_ref out_r3
-        let v58 ← Evm_return_data v55
-        nomatch v58
+        let v29 ← Bytes_HEAD_SIZE
+        if decide (v29.toNat ≤ (UInt256.ofNat 64).toNat) then
+          -- let out = ptr::FixedMemBuffer<64>::alloc()
+          let out_32 ← FixedMemBuffer_alloc_64
+          out_r2 := out_32
+          -- value.encode(AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE))
+          let v35 ← FixedMemBuffer_ptr_64 out_r2
+          let v36 ← Bytes_HEAD_SIZE
+          let v37 ← AbiFrame_from_raw_parts v35 v36
+          r6 := v37
+          let _ ← Bytes_encode_Sol value r6
+          -- self.return_data(
+          let v42 ← FixedMemBuffer_ptr_64 out_r2
+          let v43 ← Bytes_HEAD_SIZE
+          let v44 ← downcast_unchecked_u256_usize v43
+          let v45 ← MemSlice_from_raw_parts_ref_u8 v42 v44
+          let v48 ← Evm_return_data v45
+          nomatch v48
+        else
+          -- let out = MemBuffer::new(T::HEAD_SIZE.downcast_unchecked())
+          let v49 ← Bytes_HEAD_SIZE
+          let v50 ← downcast_unchecked_u256_usize v49
+          let out_51 ← MemBuffer_new v50
+          out_r3 := out_51
+          -- AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE)
+          let v54 ← MemBuffer_ptr out_r3
+          let v55 ← Bytes_HEAD_SIZE
+          let v56 ← AbiFrame_from_raw_parts v54 v55
+          r7 := v56
+          -- value.encode(unsafe { AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE) })
+          let _ ← Bytes_encode_Sol value r7
+          -- self.return_data(data: out.span())
+          let v61 ← MemBuffer_span_ref out_r3
+          let v64 ← Evm_return_data v61
+          nomatch v64
   else
     -- let out = encode_return_alloc<A, T>(value)
-    let value_59 := value
-    let out_61 ← encode_return_alloc_Sol_Bytes value_59
-    out_r4 := out_61
+    let value_65 := value
+    let out_67 ← encode_return_alloc_Sol_Bytes value_65
+    out_r4 := out_67
     -- self.return_bytes(data: out.span())
-    let v64 ← MemBuffer_span_ref out_r4
-    let v67 ← Evm_return_bytes v64
-    nomatch v67
+    let v70 ← MemBuffer_span_ref out_r4
+    let v73 ← Evm_return_bytes v70
+    nomatch v73
 
 /-- `<FixedBytes<4> as AbiSize>::IS_DYNAMIC` -/
 def FixedBytes_IS_DYNAMIC_4 : FeM Bool := do

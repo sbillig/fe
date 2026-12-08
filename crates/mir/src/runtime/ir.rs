@@ -1759,6 +1759,10 @@ pub enum RTerminator<'db> {
         offset: RValueId,
         len: RValueId,
     },
+    /// Returns the 32 bytes of `word`, big endian.
+    ReturnWord {
+        word: RValueId,
+    },
     ReturnCode {
         offset: RValueId,
         len: RValueId,
@@ -2202,6 +2206,7 @@ impl<'db> RTerminator<'db> {
             | Self::MatchEnumTag { tag: value, .. }
             | Self::SelfDestruct { beneficiary: value }
             | Self::Panic { code: value }
+            | Self::ReturnWord { word: value }
             | Self::Return(Some(value))
             | Self::Yield {
                 value: Some(value), ..
@@ -2245,6 +2250,7 @@ impl<'db> RTerminator<'db> {
                 .collect(),
             Self::TerminalCall { .. }
             | Self::ReturnData { .. }
+            | Self::ReturnWord { .. }
             | Self::ReturnCode { .. }
             | Self::Revert { .. }
             | Self::RevertEmpty

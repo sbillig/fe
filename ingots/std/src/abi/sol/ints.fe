@@ -933,6 +933,11 @@ impl<T: SolWordRepr + SolInt, A: Abi> Encode<A> for T {
     fn encode(self, _ out: AbiFrame) {
         out.store_word(at: 0, value: self.canonical_word())
     }
+
+    #[inline(always)]
+    fn encode_word(self) -> u256 {
+        self.canonical_word()
+    }
 }
 
 impl Copy for Uint24 {}

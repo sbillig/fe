@@ -421,9 +421,9 @@ fn verify_terminator<'db>(
             Ok(())
         }
         RTerminator::RevertEmpty => Ok(()),
-        RTerminator::Panic { code: value } | RTerminator::SelfDestruct { beneficiary: value } => {
-            verify_word_value(body, *value)
-        }
+        RTerminator::Panic { code: value }
+        | RTerminator::ReturnWord { word: value }
+        | RTerminator::SelfDestruct { beneficiary: value } => verify_word_value(body, *value),
         RTerminator::Trap => Ok(()),
         // A projection's slide returns nothing to its (inlined) caller.
         RTerminator::Return(None)

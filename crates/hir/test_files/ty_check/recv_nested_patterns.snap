@@ -1,6 +1,5 @@
 ---
 source: crates/hir/tests/frontend/ty_check.rs
-assertion_line: 48
 expression: res
 input_file: test_files/ty_check/recv_nested_patterns.fe
 ---
@@ -8,19 +7,19 @@ note:
   ┌─ recv_nested_patterns.fe:6:5
   │
 6 │     SetPair { pair: (u64, bool) } -> u64,
-  │     ^^^^^^^ () | (u64, bool) | AbiFrame | SetPair | __fe_D | __fe_I | fn decode_field<Sol, (u64, bool), __fe_D, __fe_I> | fn decode_msg_field_from<Sol, (u64, bool), __fe_I> | fn dynamic_payload_size<(u64, bool)> | fn encode_field<Sol, (u64, bool)> | u256
+  │     ^^^^^^^ () | (u64, bool) | AbiFrame | SetPair | __fe_D | __fe_I | fn decode_field<Sol, (u64, bool), __fe_D, __fe_I> | fn decode_msg_field_from<Sol, (u64, bool), __fe_I> | fn dynamic_payload_size<(u64, bool)> | fn encode_field<Sol, (u64, bool)> | fn encode_word<(u64, bool), Sol> | u256
 
 note:
   ┌─ recv_nested_patterns.fe:8:5
   │
 8 │     SetTriple { triple: (u64, u64, u64) } -> u64,
-  │     ^^^^^^^^^ () | (u64, u64, u64) | AbiFrame | SetTriple | __fe_D | __fe_I | fn decode_field<Sol, (u64, u64, u64), __fe_D, __fe_I> | fn decode_msg_field_from<Sol, (u64, u64, u64), __fe_I> | fn dynamic_payload_size<(u64, u64, u64)> | fn encode_field<Sol, (u64, u64, u64)> | u256
+  │     ^^^^^^^^^ () | (u64, u64, u64) | AbiFrame | SetTriple | __fe_D | __fe_I | fn decode_field<Sol, (u64, u64, u64), __fe_D, __fe_I> | fn decode_msg_field_from<Sol, (u64, u64, u64), __fe_I> | fn dynamic_payload_size<(u64, u64, u64)> | fn encode_field<Sol, (u64, u64, u64)> | fn encode_word<(u64, u64, u64), Sol> | u256
 
 note:
    ┌─ recv_nested_patterns.fe:10:5
    │
 10 │     SetNested { nested: ((u64, u64), bool) } -> u64,
-   │     ^^^^^^^^^ ((u64, u64), bool) | () | AbiFrame | SetNested | __fe_D | __fe_I | fn decode_field<Sol, ((u64, u64), bool), __fe_D, __fe_I> | fn decode_msg_field_from<Sol, ((u64, u64), bool), __fe_I> | fn dynamic_payload_size<((u64, u64), bool)> | fn encode_field<Sol, ((u64, u64), bool)> | u256
+   │     ^^^^^^^^^ ((u64, u64), bool) | () | AbiFrame | SetNested | __fe_D | __fe_I | fn decode_field<Sol, ((u64, u64), bool), __fe_D, __fe_I> | fn decode_msg_field_from<Sol, ((u64, u64), bool), __fe_I> | fn dynamic_payload_size<((u64, u64), bool)> | fn encode_field<Sol, ((u64, u64), bool)> | fn encode_word<((u64, u64), bool), Sol> | u256
 
 note:
    ┌─ recv_nested_patterns.fe:12:5
@@ -1035,7 +1034,7 @@ note:
     ┌─ recv_nested_patterns.fe:109:5
     │
 109 │     TypeMismatch { pair: (u64, u64) } -> u64,
-    │     ^^^^^^^^^^^^ () | (u64, u64) | AbiFrame | TypeMismatch | __fe_D | __fe_I | fn decode_field<Sol, (u64, u64), __fe_D, __fe_I> | fn decode_msg_field_from<Sol, (u64, u64), __fe_I> | fn dynamic_payload_size<(u64, u64)> | fn encode_field<Sol, (u64, u64)> | u256
+    │     ^^^^^^^^^^^^ () | (u64, u64) | AbiFrame | TypeMismatch | __fe_D | __fe_I | fn decode_field<Sol, (u64, u64), __fe_D, __fe_I> | fn decode_msg_field_from<Sol, (u64, u64), __fe_I> | fn dynamic_payload_size<(u64, u64)> | fn encode_field<Sol, (u64, u64)> | fn encode_word<(u64, u64), Sol> | u256
 
 note:
     ┌─ recv_nested_patterns.fe:117:9
@@ -1098,7 +1097,7 @@ note:
     ┌─ recv_nested_patterns.fe:126:5
     │
 126 │     Deep { nested: (((u64, u64), u64), bool) } -> u64,
-    │     ^^^^ (((u64, u64), u64), bool) | () | AbiFrame | Deep | __fe_D | __fe_I | fn decode_field<Sol, (((u64, u64), u64), bool), __fe_D, __fe_I> | fn decode_msg_field_from<Sol, (((u64, u64), u64), bool), __fe_I> | fn dynamic_payload_size<(((u64, u64), u64), bool)> | fn encode_field<Sol, (((u64, u64), u64), bool)> | u256
+    │     ^^^^ (((u64, u64), u64), bool) | () | AbiFrame | Deep | __fe_D | __fe_I | fn decode_field<Sol, (((u64, u64), u64), bool), __fe_D, __fe_I> | fn decode_msg_field_from<Sol, (((u64, u64), u64), bool), __fe_I> | fn dynamic_payload_size<(((u64, u64), u64), bool)> | fn encode_field<Sol, (((u64, u64), u64), bool)> | fn encode_word<(((u64, u64), u64), bool), Sol> | u256
 
 note:
     ┌─ recv_nested_patterns.fe:134:9

@@ -141,6 +141,11 @@ impl<A: Abi> Encode<A> for Address {
     fn encode(self, _ out: AbiFrame) {
         out.store_word(at: 0, value: self.inner)
     }
+
+    #[inline(always)]
+    fn encode_word(self) -> u256 {
+        self.inner
+    }
 }
 
 impl<A: Abi> AbiSpan<A> for Address {
@@ -1484,8 +1489,11 @@ impl ContractHost for Evm {
         where T: Encode<A> + AbiSize
     {
         if !T::IS_DYNAMIC {
-            // Each fresh buffer is zeroed, and only the encoding writes it.
-            if T::HEAD_SIZE <= 32 {
+            // A one-word value is returned as the word, with no buffer. Each
+            // fresh buffer below is zeroed, and only the encoding writes it.
+            if T::HEAD_SIZE == 32 {
+                ops::return_word(value.encode_word())
+            } else if T::HEAD_SIZE < 32 {
                 let out = ptr::FixedMemBuffer<32>::alloc()
                 unsafe {
                     value.encode(AbiFrame::from_raw_parts(ptr: out.ptr(), len: T::HEAD_SIZE))

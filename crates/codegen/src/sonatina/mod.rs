@@ -2851,7 +2851,7 @@ pub contract Power {{
     }
 
     #[test]
-    fn optimized_static_contract_return_exposes_a_scratch_allocation() {
+    fn optimized_static_contract_return_returns_the_word() {
         let mut db = DriverDataBase::default();
         let file_url = temp_fixture_url("optimized_static_contract_return.fe");
         db.workspace().touch(
@@ -2883,12 +2883,11 @@ pub contract ReturnContract {
         let output = emit_module_sonatina_ir_optimized(&db, top_mod, OptLevel::O1, None)
             .expect("static return contract should compile");
 
-        let returns_word = output
-            .lines()
-            .any(|line| line.contains("evm_return v") && line.ends_with(" 32.i256;"));
         assert!(
-            output.contains("evm_malloc 32.i256") && output.contains("mstore") && returns_word,
-            "optimized static return should expose one constant, non-escaping scratch allocation:\n{output}"
+            output.contains("evm_return_word v")
+                && !output.contains("evm_malloc")
+                && !output.contains("mstore"),
+            "optimized static return should return the word, with no allocation:\n{output}"
         );
         assert!(
             !output.contains("return_value") && !output.contains("encode_single_root_alloc"),

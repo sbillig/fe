@@ -77,9 +77,9 @@ use sonatina_ir::{
             EvmKeccak256, EvmKeccak256Words, EvmLog0, EvmLog1, EvmLog2, EvmLog3, EvmLog4,
             EvmMalloc, EvmMcopy, EvmMloadBytes, EvmMsize, EvmMstore8, EvmMulMod, EvmNumber,
             EvmOrigin, EvmPrevRandao, EvmReturn, EvmReturnCode, EvmReturnDataCopy,
-            EvmReturnDataSize, EvmRevert, EvmRevertWord, EvmSdiv, EvmSelfBalance, EvmSelfDestruct,
-            EvmSignExtend, EvmSload, EvmSmod, EvmSstore, EvmStaticCall, EvmStop, EvmTimestamp,
-            EvmTload, EvmTstore, EvmUdiv, EvmUmod,
+            EvmReturnDataSize, EvmReturnWord, EvmRevert, EvmRevertWord, EvmSdiv, EvmSelfBalance,
+            EvmSelfDestruct, EvmSignExtend, EvmSload, EvmSmod, EvmSstore, EvmStaticCall, EvmStop,
+            EvmTimestamp, EvmTload, EvmTstore, EvmUdiv, EvmUmod,
         },
         logic::{And, Bswap, Clz, Ctz, Not, Or, Xor},
     },
@@ -3980,6 +3980,13 @@ impl<'ctx, 'db, 'a, I: LoweringInstSet + 'static> FunctionLowerer<'ctx, 'db, 'a,
                     self.module.required_inst::<EvmReturn>()?,
                     offset,
                     len,
+                ));
+            }
+            RTerminator::ReturnWord { word } => {
+                let word = self.local_value(*word)?;
+                self.fb.insert_inst_no_result(EvmReturnWord::new(
+                    self.module.required_inst::<EvmReturnWord>()?,
+                    word,
                 ));
             }
             RTerminator::ReturnCode { offset, len } => {
