@@ -57,6 +57,10 @@
 //! base, new phi and the accesses it serves); and `load_store` of a `load_store` step that changed
 //! the function (the loads it replaced, with where the value came from, the stores it removed,
 //! with why, and the instructions of dead allocations).
+//!
+//! Version 14 adds `profile`, the Sonatina profile the object was compiled at, and `module_steps`,
+//! the record of the module optimizer: the steps from `ir_unoptimized` to `ir`
+//! (`SidecarModuleSteps`).
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -64,7 +68,7 @@ use common::ingot::Ingot;
 use driver::DriverDataBase;
 use hir::hir_def::TopLevelMod;
 use mir::{RuntimePackage, build_runtime_package};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sonatina_codegen::{
     OptLevel as SonatinaOptLevel, Profile,
     isa::evm::{ImmediateMaterializationMode, LateCleanupProfile},
@@ -75,6 +79,10 @@ use sonatina_codegen::{
             GvnOperand, GvnTerm, HoistReason, LoadStoreFacts, MachinePass, MachinePassKind,
             MachineSteps, MallocLowering, ObjLocLowering, SectionLowering, SpillLocation,
             StableLowering, StackSlot, StepFacts, StepKind, StoreRemoval, WordRange,
+        },
+        module_steps::{
+            IdRun, InlineShape, InlineSite, LineEdit, ModuleFuncStep, ModulePass, ModuleStep,
+            ModuleSteps,
         },
     },
     optim::{PassOptions, Pipeline, Step, inliner::InlinerConfig},
@@ -102,6 +110,297 @@ pub struct SonatinaSidecar {
     /// The module as Fe hands it to Sonatina, before the optimizer runs, in the same format.
     pub ir_unoptimized: String,
     pub sections: Vec<SidecarSection>,
+    /// How the module optimizer made `ir` from `ir_unoptimized`.
+    pub module_steps: SidecarModuleSteps,
+}
+
+/// The record of the module optimizer (`ModuleSteps` of Sonatina): replaying its passes in order
+/// on the functions of `ir_unoptimized` gives the functions of `ir`. A function is named without
+/// its `%`; its text runs from its `func` line to its closing `}` line, each line ending in a
+/// newline, as in the module's text.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SidecarModuleSteps {
+    /// `fold_fresh`, then a pass for each step of the module schedule and each pass of its steps
+    /// of function passes, in the order they ran.
+    pub passes: Vec<SidecarModulePass>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SidecarModulePass {
+    /// The pass, as the snake case of `MachinePassKind`.
+    pub kind: String,
+    /// The declarations after the pass, as the module writer writes them, if it changed them.
+    pub decls: Option<String>,
+    /// `[name, text]` of each function the pass added; they follow the others.
+    pub added: Vec<(String, String)>,
+    /// The functions the pass dropped.
+    pub removed: Vec<String>,
+    /// The steps that changed some function, in order.
+    pub steps: Vec<SidecarModulePassStep>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SidecarModulePassStep {
+    /// The step, as the snake case of `StepKind`.
+    pub kind: String,
+    /// The functions the step changed, in the module's order, each once.
+    pub funcs: Vec<SidecarModuleFuncStep>,
+}
+
+/// A function's change in a step: `edits` and `facts` for a step not of the inliner, `inline`
+/// for `inline_trivial` and `inline_full`, `inline` and `edits` for `inline_diff`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SidecarModuleFuncStep {
+    pub func: String,
+    /// `[start, removed, inserted]`: lines `start..start + removed` of the function's text before
+    /// the step, numbered from 0, replaced by `inserted`. In order, apart, and all numbering the
+    /// lines of the text before the step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edits: Option<Vec<(u32, u32, String)>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inline: Option<SidecarInlineSite>,
+    #[serde(default, skip_serializing_if = "Option::is_none", skip_deserializing)]
+    pub facts: Option<SidecarStepFacts>,
+}
+
+/// `[callee, block, index, shape, blocks, values, cont, returns, results]`, an `InlineSite` of
+/// Sonatina: `shape` is `remove`, `splice`, `splice_term` or `full` (`rewrite` is written as
+/// `inline_diff`); `blocks` and `values` are runs `[callee id, caller id, length]`; `cont` is a
+/// block or null; `returns` blocks of the callee; `results` the texts the call's results stand for.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SidecarInlineSite(
+    pub String,
+    pub u32,
+    pub u32,
+    pub String,
+    pub Vec<(u32, u32, u32)>,
+    pub Vec<(u32, u32, u32)>,
+    pub Option<u32>,
+    pub Vec<u32>,
+    pub Vec<String>,
+);
+
+/// The kinds of the passes of the module optimizer's record.
+const MODULE_PASSES: [MachinePassKind; 24] = [
+    MachinePassKind::FoldFresh,
+    MachinePassKind::Inline,
+    MachinePassKind::DeadFuncElim,
+    MachinePassKind::DeadArgElim,
+    MachinePassKind::PromoteObjectArgs,
+    MachinePassKind::CfgCleanup,
+    MachinePassKind::AggregateCombine,
+    MachinePassKind::BranchCanonicalize,
+    MachinePassKind::ObjectLoadStore,
+    MachinePassKind::AggregateScalarize,
+    MachinePassKind::LoadStore,
+    MachinePassKind::CheckedArithElim,
+    MachinePassKind::JumpThread,
+    MachinePassKind::MergeIndexChecks,
+    MachinePassKind::RangeBranchSimplify,
+    MachinePassKind::LoopRotate,
+    MachinePassKind::LoopUnrollSmall,
+    MachinePassKind::Sccp,
+    MachinePassKind::ScalarCanonicalize,
+    MachinePassKind::Gvn,
+    MachinePassKind::Licm,
+    MachinePassKind::KnownBitsSimplify,
+    MachinePassKind::CodeSink,
+    MachinePassKind::BitScan,
+];
+
+/// The kinds of the steps of the module optimizer's record.
+const MODULE_STEPS: [StepKind; 28] = [
+    StepKind::FoldFresh,
+    StepKind::InlineTrivial,
+    StepKind::InlineFull,
+    StepKind::InlineDiff,
+    StepKind::DeadArgElim,
+    StepKind::PromoteObjectArgs,
+    StepKind::CfgCleanup,
+    StepKind::AggregateCombine,
+    StepKind::BranchCanonicalize,
+    StepKind::ObjectLoadStore,
+    StepKind::AggregateScalarize,
+    StepKind::LoadStore,
+    StepKind::CheckedArithElim,
+    StepKind::JumpThread,
+    StepKind::MergeIndexChecks,
+    StepKind::RangeBranchSimplify,
+    StepKind::LoopRotate,
+    StepKind::LoopUnrollSmall,
+    StepKind::SccpPrune,
+    StepKind::SccpFold,
+    StepKind::Adce,
+    StepKind::ScalarCanonicalize,
+    StepKind::GvnPrune,
+    StepKind::GvnRewrite,
+    StepKind::Licm,
+    StepKind::KnownBitsSimplify,
+    StepKind::CodeSink,
+    StepKind::BitScan,
+];
+
+const SHAPES: [(InlineShape, &str); 5] = [
+    (InlineShape::Remove, "remove"),
+    (InlineShape::Rewrite, "rewrite"),
+    (InlineShape::Splice, "splice"),
+    (InlineShape::SpliceTerm, "splice_term"),
+    (InlineShape::Full, "full"),
+];
+
+impl From<&ModuleSteps> for SidecarModuleSteps {
+    fn from(steps: &ModuleSteps) -> Self {
+        let runs = |runs: &[IdRun]| runs.iter().map(|r| (r.callee, r.caller, r.len)).collect();
+        Self {
+            passes: steps
+                .passes
+                .iter()
+                .map(|pass| SidecarModulePass {
+                    kind: pass_name(pass.kind).to_string(),
+                    decls: pass.decls.clone(),
+                    added: pass.added.clone(),
+                    removed: pass.removed.clone(),
+                    steps: pass
+                        .steps
+                        .iter()
+                        .map(|step| {
+                            let witness_only =
+                                matches!(step.kind, StepKind::InlineTrivial | StepKind::InlineFull);
+                            let inliner = witness_only || step.kind == StepKind::InlineDiff;
+                            SidecarModulePassStep {
+                                kind: step_name(step.kind).to_string(),
+                                funcs: step
+                                    .funcs
+                                    .iter()
+                                    .map(|func| SidecarModuleFuncStep {
+                                        func: func.func.clone(),
+                                        edits: (!witness_only).then(|| {
+                                            func.edits
+                                                .iter()
+                                                .map(|edit| {
+                                                    (
+                                                        edit.start,
+                                                        edit.removed,
+                                                        edit.inserted.clone(),
+                                                    )
+                                                })
+                                                .collect()
+                                        }),
+                                        inline: func.inline.as_ref().map(|site| {
+                                            SidecarInlineSite(
+                                                site.callee.clone(),
+                                                site.block.as_u32(),
+                                                site.index,
+                                                SHAPES
+                                                    .iter()
+                                                    .find(|(shape, _)| *shape == site.shape)
+                                                    .map(|(_, name)| name.to_string())
+                                                    .expect("every shape is named"),
+                                                runs(&site.blocks),
+                                                runs(&site.values),
+                                                site.cont.map(|block| block.as_u32()),
+                                                site.returns.iter().map(|b| b.as_u32()).collect(),
+                                                site.results.clone(),
+                                            )
+                                        }),
+                                        facts: (!inliner).then(|| (&func.facts).into()),
+                                    })
+                                    .collect(),
+                            }
+                        })
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+}
+
+impl TryFrom<SidecarModuleSteps> for ModuleSteps {
+    type Error = String;
+
+    /// The record as a reader reads it: everything but the facts, which no replay reads.
+    fn try_from(steps: SidecarModuleSteps) -> Result<Self, String> {
+        let runs = |runs: Vec<(u32, u32, u32)>| {
+            runs.into_iter()
+                .map(|(callee, caller, len)| IdRun {
+                    callee,
+                    caller,
+                    len,
+                })
+                .collect()
+        };
+        let passes = steps
+            .passes
+            .into_iter()
+            .map(|pass| {
+                let kind = MODULE_PASSES
+                    .into_iter()
+                    .find(|&kind| pass_name(kind) == pass.kind)
+                    .ok_or_else(|| format!("unknown pass `{}`", pass.kind))?;
+                let steps = pass
+                    .steps
+                    .into_iter()
+                    .map(|step| {
+                        let kind = MODULE_STEPS
+                            .into_iter()
+                            .find(|&kind| step_name(kind) == step.kind)
+                            .ok_or_else(|| format!("unknown step `{}`", step.kind))?;
+                        let funcs = step
+                            .funcs
+                            .into_iter()
+                            .map(|func| {
+                                let inline = func
+                                    .inline
+                                    .map(|site| {
+                                        let shape = SHAPES
+                                            .iter()
+                                            .find(|(_, name)| *name == site.3)
+                                            .map(|&(shape, _)| shape)
+                                            .ok_or_else(|| format!("unknown shape `{}`", site.3))?;
+                                        Ok::<_, String>(InlineSite {
+                                            callee: site.0,
+                                            block: BlockId(site.1),
+                                            index: site.2,
+                                            shape,
+                                            blocks: runs(site.4),
+                                            values: runs(site.5),
+                                            cont: site.6.map(BlockId),
+                                            returns: site.7.into_iter().map(BlockId).collect(),
+                                            results: site.8,
+                                        })
+                                    })
+                                    .transpose()?;
+                                Ok(ModuleFuncStep {
+                                    func: func.func,
+                                    edits: func
+                                        .edits
+                                        .unwrap_or_default()
+                                        .into_iter()
+                                        .map(|(start, removed, inserted)| LineEdit {
+                                            start,
+                                            removed,
+                                            inserted,
+                                        })
+                                        .collect(),
+                                    inline,
+                                    facts: StepFacts::default(),
+                                })
+                            })
+                            .collect::<Result<_, String>>()?;
+                        Ok(ModuleStep { kind, funcs })
+                    })
+                    .collect::<Result<_, String>>()?;
+                Ok(ModulePass {
+                    kind,
+                    decls: pass.decls,
+                    added: pass.added,
+                    removed: pass.removed,
+                    steps,
+                })
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Self { passes })
+    }
 }
 
 /// Sonatina's `Profile`, whole: what the module optimizer and the EVM backend ran.
@@ -1094,6 +1393,7 @@ fn step_name(kind: StepKind) -> &'static str {
         StepKind::EdgeSplit => "edge_split",
         StepKind::InlineTrivial => "inline_trivial",
         StepKind::InlineFull => "inline_full",
+        StepKind::InlineDiff => "inline_diff",
         StepKind::PromoteObjectArgs => "promote_object_args",
         StepKind::ObjectLoadStore => "object_load_store",
         StepKind::JumpThread => "jump_thread",
@@ -1609,6 +1909,22 @@ impl SonatinaSidecar {
                 })
             })
             .collect::<Result<_, LowerError>>()?;
+        // The record replays as written: read back from its JSON, as a reader reads it.
+        let module_steps = SidecarModuleSteps::from(&texts.module_steps);
+        serde_json::to_string(&module_steps)
+            .and_then(|json| serde_json::from_str::<SidecarModuleSteps>(&json))
+            .map_err(|error| error.to_string())
+            .and_then(ModuleSteps::try_from)
+            .and_then(|steps| {
+                steps
+                    .check(&texts.unoptimized, &texts.optimized)
+                    .map_err(|error| error.to_string())
+            })
+            .map_err(|error| {
+                LowerError::Internal(format!(
+                    "the module optimizer's record of `{object}` does not replay: {error}"
+                ))
+            })?;
         Ok(Self {
             version: SIDECAR_VERSION,
             object: object.to_string(),
@@ -1616,6 +1932,7 @@ impl SonatinaSidecar {
             ir: texts.optimized,
             ir_unoptimized: texts.unoptimized,
             sections,
+            module_steps,
         })
     }
 }
@@ -1697,6 +2014,76 @@ mod tests {
     use sonatina_ir::{Immediate, InstId, ValueId};
 
     use super::*;
+
+    /// The record of the module optimizer: edits and facts for a step not of the inliner, the
+    /// call alone, positional, for an inline step; it reads back as written but for the facts.
+    #[test]
+    fn writes_the_module_steps_compactly() {
+        let pass = |kind, steps| ModulePass {
+            kind,
+            decls: None,
+            added: Vec::new(),
+            removed: Vec::new(),
+            steps,
+        };
+        let step = |kind, edits, inline| ModuleStep {
+            kind,
+            funcs: vec![ModuleFuncStep {
+                func: "f".to_string(),
+                edits,
+                inline,
+                facts: StepFacts::default(),
+            }],
+        };
+        let site = InlineSite {
+            callee: "g".to_string(),
+            block: BlockId(1),
+            index: 2,
+            shape: InlineShape::Full,
+            blocks: vec![IdRun {
+                callee: 0,
+                caller: 7,
+                len: 3,
+            }],
+            values: vec![IdRun {
+                callee: 1,
+                caller: 20,
+                len: 2,
+            }],
+            cont: Some(BlockId(6)),
+            returns: vec![BlockId(1), BlockId(2)],
+            results: vec!["v22".to_string()],
+        };
+        let edit = LineEdit {
+            start: 1,
+            removed: 2,
+            inserted: "        jump block3;\n".to_string(),
+        };
+        let steps = ModuleSteps {
+            passes: vec![
+                pass(
+                    MachinePassKind::CfgCleanup,
+                    vec![step(StepKind::CfgCleanup, vec![edit], None)],
+                ),
+                pass(
+                    MachinePassKind::Inline,
+                    vec![step(StepKind::InlineFull, Vec::new(), Some(site))],
+                ),
+            ],
+        };
+        let json = serde_json::to_value(SidecarModuleSteps::from(&steps)).unwrap();
+        assert_eq!(
+            json["passes"][1],
+            json!({"kind": "inline", "decls": null, "added": [], "removed": [], "steps": [
+                {"kind": "inline_full", "funcs": [{"func": "f", "inline":
+                    ["g", 1, 2, "full", [[0, 7, 3]], [[1, 20, 2]], 6, [1, 2], ["v22"]]}]}]})
+        );
+        let changed = &json["passes"][0]["steps"][0]["funcs"][0];
+        assert_eq!(changed["edits"], json!([[1, 2, "        jump block3;\n"]]));
+        assert!(changed["facts"].is_object() && changed.get("inline").is_none());
+        let read: SidecarModuleSteps = serde_json::from_value(json).unwrap();
+        assert_eq!(ModuleSteps::try_from(read), Ok(steps));
+    }
 
     #[test]
     fn records_the_whole_profile() {

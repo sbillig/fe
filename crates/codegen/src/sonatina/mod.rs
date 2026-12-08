@@ -47,7 +47,7 @@ use sonatina_codegen::{
     object::{
         OBSERVABILITY_SCHEMA_VERSION, ObjectArtifact, ObjectCompileError, PcAttribution,
         PcMapEntry, PcMapUnit, SectionArtifact, SectionObservability, SymbolDef, SymbolId,
-        UnmappedReason, UnmappedReasonCoverage,
+        UnmappedReason, UnmappedReasonCoverage, module_steps::ModuleSteps,
     },
 };
 #[cfg(feature = "cranelift")]
@@ -378,6 +378,8 @@ pub(super) struct ModuleTexts {
     pub(super) unoptimized: String,
     /// The module the backend compiles, after optimization.
     pub(super) optimized: String,
+    /// How the optimizer changed the module, step by step.
+    pub(super) module_steps: ModuleSteps,
 }
 
 /// A compiled module's objects, the trace facts of its optimized IR, and the text of the module
@@ -413,10 +415,17 @@ fn compile_runtime_objects_with_postopt_trace(
         Vec::new()
     };
     // The module the backend compiles is the optimized one, unchanged.
-    let texts = unoptimized.map(|unoptimized| ModuleTexts {
-        unoptimized,
-        optimized: ModuleWriter::new(compile.optimize()).dump_string(),
-    });
+    let texts = unoptimized
+        .map(|unoptimized| {
+            Ok::<_, LowerError>(ModuleTexts {
+                unoptimized,
+                optimized: ModuleWriter::new(compile.optimize()).dump_string(),
+                module_steps: compile.module_steps().cloned().ok_or_else(|| {
+                    LowerError::Internal("the optimizer recorded no steps".to_string())
+                })?,
+            })
+        })
+        .transpose()?;
     let artifacts = compile
         .compile()
         .map_err(|errors| object_compile_error(&errors))?;
