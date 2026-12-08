@@ -140,7 +140,7 @@ func inline(always) private %checked_tail(v0.i256, v1.i256) -> i256 {
 
 func inline(always) private %contract_init_abi_Child() {
     block0:
-        v0.objref<@layout_3> = obj.alloc @layout_3;
+        v0.objref<@layout_1> = obj.alloc @layout_1;
         v1.objref<@layout_0> = obj.alloc @layout_0;
         jump block1;
 
@@ -163,32 +163,20 @@ func inline(always) private %contract_init_abi_Child() {
         evm_revert 0.i256 0.i256;
 
     block5:
-        (v11.i256, v12.i1) = usubo v7 v6;
-        br v12 block6 block7;
-
-    block6:
-        evm_revert_word 1313373041.i32 17.i256;
-
-    block7:
-        v15.*i8 = evm_malloc v11;
-        v16.i256 = ptr_to_int v15 i256;
-        evm_code_copy v16 v6 v11;
-        v19.objref<i256> = obj.proj v0 0.i256;
-        obj.store v19 v16;
-        v21.objref<i256> = obj.proj v0 1.i256;
-        obj.store v21 v11;
-        v22.@layout_0 = call %decoder_new;
-        obj.store v1 v22;
-        v23.@layout_0 = call %decode_payload__g6c12 v1 v0;
-        v24.i256 = extract_value v23 0.i256;
-        v25.i256 = extract_value v23 1.i256;
-        call %__Child_init v24 v25;
+        v10.objref<i256> = obj.proj v0 0.i256;
+        obj.store v10 v6;
+        v11.@layout_0 = call %decoder_new;
+        obj.store v1 v11;
+        v12.@layout_0 = call %decode_payload__g0add v1 v0;
+        v13.i256 = extract_value v12 0.i256;
+        v15.i256 = extract_value v12 1.i256;
+        call %__Child_init v13 v15;
         return;
 }
 
 func inline(always) private %contract_init_abi_Parent() {
     block0:
-        v0.objref<@layout_3> = obj.alloc @layout_3;
+        v0.objref<@layout_1> = obj.alloc @layout_1;
         v1.objref<@layout_0> = obj.alloc @layout_0;
         jump block1;
 
@@ -211,25 +199,13 @@ func inline(always) private %contract_init_abi_Parent() {
         evm_revert 0.i256 0.i256;
 
     block5:
-        (v11.i256, v12.i1) = usubo v7 v6;
-        br v12 block6 block7;
-
-    block6:
-        evm_revert_word 1313373041.i32 17.i256;
-
-    block7:
-        v15.*i8 = evm_malloc v11;
-        v16.i256 = ptr_to_int v15 i256;
-        evm_code_copy v16 v6 v11;
-        v19.objref<i256> = obj.proj v0 0.i256;
-        obj.store v19 v16;
-        v21.objref<i256> = obj.proj v0 1.i256;
-        obj.store v21 v11;
-        v22.@layout_0 = call %decoder_new;
-        obj.store v1 v22;
-        v23.@layout_1 = call %decode_payload__gad4c v1 v0;
-        v24.i256 = extract_value v23 0.i256;
-        call %__Parent_init v24;
+        v10.objref<i256> = obj.proj v0 0.i256;
+        obj.store v10 v6;
+        v11.@layout_0 = call %decoder_new;
+        obj.store v1 v11;
+        v12.@layout_1 = call %decode_payload__gfca0 v1 v0;
+        v13.i256 = extract_value v12 0.i256;
+        call %__Parent_init v13;
         return;
 }
 
@@ -470,7 +446,7 @@ func private %decode_error() {
         evm_revert 0.i256 0.i256;
 }
 
-func inline(always) private %decode_field(noalias nocapture v0.objref<@layout_0>, noalias nocapture readonly v1.objref<@layout_3>) -> i256 {
+func inline(always) private %decode_field(noalias nocapture v0.objref<@layout_0>, noalias nocapture readonly v1.objref<@layout_1>) -> i256 {
     block0:
         jump block1;
 
@@ -485,7 +461,7 @@ func inline(always) private %decode_field(noalias nocapture v0.objref<@layout_0>
         call %set_base v0 v8;
         v10.i256 = call %base v0;
         call %set_pos v0 v10;
-        v11.i256 = call %decode_payload__gdc8c v0 v1;
+        v11.i256 = call %decode_payload__g16e5 v0 v1;
         call %set_base v0 v6;
         call %set_pos v0 v7;
         return v11;
@@ -494,11 +470,11 @@ func inline(always) private %decode_field(noalias nocapture v0.objref<@layout_0>
         jump block4;
 
     block4:
-        v14.i256 = call %decode_payload__gdc8c v0 v1;
+        v14.i256 = call %decode_payload__g16e5 v0 v1;
         return v14;
 }
 
-func private %decode_payload__g6c12(noalias nocapture v0.objref<@layout_0>, noalias nocapture readonly v1.objref<@layout_3>) -> @layout_0 {
+func private %decode_payload__g0add(noalias nocapture v0.objref<@layout_0>, noalias nocapture readonly v1.objref<@layout_1>) -> @layout_0 {
     block0:
         jump block1;
 
@@ -509,7 +485,16 @@ func private %decode_payload__g6c12(noalias nocapture v0.objref<@layout_0>, noal
         return v6;
 }
 
-func private %decode_payload__gad4c(noalias nocapture v0.objref<@layout_0>, noalias nocapture readonly v1.objref<@layout_3>) -> @layout_1 {
+func inline(always) private %decode_payload__g16e5(noalias nocapture v0.objref<@layout_0>, noalias nocapture readonly v1.objref<@layout_1>) -> i256 {
+    block0:
+        jump block1;
+
+    block1:
+        v4.i256 = call %read_word v0 v1;
+        return v4;
+}
+
+func private %decode_payload__gfca0(noalias nocapture v0.objref<@layout_0>, noalias nocapture readonly v1.objref<@layout_1>) -> @layout_1 {
     block0:
         jump block1;
 
@@ -517,15 +502,6 @@ func private %decode_payload__gad4c(noalias nocapture v0.objref<@layout_0>, noal
         v4.i256 = call %decode_field v0 v1;
         v5.@layout_1 = agg.make @layout_1 v4;
         return v5;
-}
-
-func inline(always) private %decode_payload__gdc8c(noalias nocapture v0.objref<@layout_0>, noalias nocapture readonly v1.objref<@layout_3>) -> i256 {
-    block0:
-        jump block1;
-
-    block1:
-        v4.i256 = call %read_word v0 v1;
-        return v4;
 }
 
 func private %decoder_new() -> @layout_0 {
@@ -542,7 +518,7 @@ func private %downcast_truncate(v0.i256) -> i64 {
         jump block1;
 
     block1:
-        v2.i256 = call %impl_trait_usize__to_word v0;
+        v2.i256 = call %to_word v0;
         br 0.i1 block2 block3;
 
     block2:
@@ -565,7 +541,7 @@ func private %downcast_unchecked(v0.i256) -> i256 {
         jump block1;
 
     block1:
-        v2.i256 = call %impl_trait_u256__to_word v0;
+        v2.i256 = call %to_word v0;
         v3.i256 = call %impl_trait_usize__from_word v2;
         return v3;
 }
@@ -717,7 +693,7 @@ func inline(always) private %impl_AbiFrame__len(v0.@layout_3) -> i256 {
         return v3;
 }
 
-func inline(always) private %len__g140d(noalias nocapture readonly v0.objref<@layout_3>) -> i256 {
+func inline(always) private %len__gd04a(noalias nocapture readonly v0.objref<@layout_1>) -> i256 {
     block0:
         jump block1;
 
@@ -820,7 +796,7 @@ func inline(always) private %ptr_offset(v0.i256, v1.i256) -> i256 {
         return v5;
 }
 
-func inline(always) private %read_word(noalias nocapture v0.objref<@layout_0>, noalias nocapture readonly v1.objref<@layout_3>) -> i256 {
+func inline(always) private %read_word(noalias nocapture v0.objref<@layout_0>, noalias nocapture readonly v1.objref<@layout_1>) -> i256 {
     block0:
         jump block1;
 
@@ -845,7 +821,7 @@ func inline(always) private %read_word(noalias nocapture v0.objref<@layout_0>, n
         return v19;
 
     block5:
-        v23.i256 = call %len__g140d v1;
+        v23.i256 = call %len__gd04a v1;
         v25.i1 = gt v7 v23;
         br v25 block2 block3;
 
@@ -903,14 +879,36 @@ func private %sign_extend(v0.i256, v1.i256, v2.i256) -> i256 {
         return v17;
 }
 
-func private %size(noalias nocapture readonly v0.objref<@layout_3>) -> i64 {
+func inline(always) private %size(noalias nocapture readonly v0.objref<@layout_1>) -> i64 {
     block0:
         jump block1;
 
     block1:
-        v2.i256 = call %len__g79ff v0;
-        v3.i64 = call %downcast_truncate v2;
-        return v3;
+        v1.i256 = evm_code_size;
+        v4.objref<i256> = obj.proj v0 0.i256;
+        v5.i256 = obj.load v4;
+        v6.i1 = gt v5 v1;
+        br v6 block2 block3;
+
+    block2:
+        jump block4;
+
+    block3:
+        v9.objref<i256> = obj.proj v0 0.i256;
+        v10.i256 = obj.load v9;
+        (v12.i256, v13.i1) = usubo v1 v10;
+        br v13 block5 block6;
+
+    block4:
+        v17.i64 = phi (0.i64 block2) (v16 block6);
+        return v17;
+
+    block5:
+        evm_revert_word 1313373041.i32 17.i256;
+
+    block6:
+        v16.i64 = call %downcast_truncate v12;
+        jump block4;
 }
 
 func inline(always) private %slice(v0.@layout_3, v1.i256, v2.i256) -> @layout_3 {
@@ -988,15 +986,7 @@ func inline(always) private %tail(v0.@layout_3, v1.i256) -> @layout_3 {
         return v14;
 }
 
-func private %impl_trait_u256__to_word(v0.i256) -> i256 {
-    block0:
-        jump block1;
-
-    block1:
-        return v0;
-}
-
-func private %impl_trait_usize__to_word(v0.i256) -> i256 {
+func private %to_word(v0.i256) -> i256 {
     block0:
         jump block1;
 
@@ -1013,45 +1003,16 @@ func inline(always) private %with_base(v0.i256) -> @layout_0 {
         return v2;
 }
 
-func inline(always) private %word_at(noalias nocapture readonly v0.objref<@layout_3>, v1.i256) -> i256 {
+func inline(always) private %word_at(noalias nocapture readonly v0.objref<@layout_1>, v1.i256) -> i256 {
     block0:
         jump block1;
 
     block1:
-        v3.i256 = call %len__g79ff v0;
-        v5.i1 = lt v1 v3;
-        v6.i1 = is_zero v5;
-        br v6 block2 block3;
-
-    block2:
-        return 0.i256;
-
-    block3:
-        jump block4;
-
-    block4:
-        v10.i256 = sub v3 v1;
-        v11.i256 = call %word_to_usize v10;
-        v13.i256 = call %ptr__g79ff v0;
-        v14.i256 = call %word_to_usize v1;
-        v15.i256 = add v13 v14;
-        v17.i1 = lt v11 32.i256;
-        br v17 block5 block7;
-
-    block5:
-        v19.i256 = evm_mload_bytes v15 v11;
-        v21.i256 = shl 3.i256 v11;
-        v23.i256 = sub 256.i256 v21;
-        v24.i256 = shl v23 v19;
-        jump block6;
-
-    block6:
-        v25.i256 = phi (v18 block7) (v24 block5);
-        return v25;
-
-    block7:
-        v18.i256 = mload v15 i256;
-        jump block6;
+        v4.objref<i256> = obj.proj v0 0.i256;
+        v5.i256 = obj.load v4;
+        v7.i256 = add v5 v1;
+        v8.i256 = evm_code_load v7;
+        return v8;
 }
 
 func inline(always) private %word_to_usize(v0.i256) -> i256 {

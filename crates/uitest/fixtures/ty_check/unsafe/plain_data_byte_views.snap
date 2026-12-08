@@ -9,9 +9,9 @@ error[6-0003]: trait bound is not satisfied
  65 │     a.as_slice().as_bytes().read_word(0)
     │                  ^^^^^^^^ `Box<u256>` doesn't implement `PlainData`
     │
-    ┌─ src/ptr.fe:656:18
+    ┌─ src/ptr.fe:662:18
     │
-656 │         where T: PlainData
+662 │         where T: PlainData
     │                  --------- required by this bound on `as_bytes`
 
 error[6-0003]: trait bound is not satisfied
@@ -20,9 +20,9 @@ error[6-0003]: trait bound is not satisfied
  69 │     a.span().read_word(0)
     │       ^^^^ `*u8` doesn't implement `PlainData`
     │
-    ┌─ src/ptr.fe:254:18
+    ┌─ src/ptr.fe:260:18
     │
-254 │         where T: PlainData
+260 │         where T: PlainData
     │                  --------- required by this bound on `span`
 
 error[6-0003]: trait bound is not satisfied
@@ -31,9 +31,9 @@ error[6-0003]: trait bound is not satisfied
  73 │     a.into_bytes()
     │       ^^^^^^^^^^ `*u8` doesn't implement `PlainData`
     │
-    ┌─ src/ptr.fe:235:25
+    ┌─ src/ptr.fe:241:25
     │
-235 │         where T: Copy + PlainData
+241 │         where T: Copy + PlainData
     │                         --------- required by this bound on `into_bytes`
 
 error[6-0003]: trait bound is not satisfied
@@ -42,9 +42,9 @@ error[6-0003]: trait bound is not satisfied
  77 │     a.into_buffer()
     │       ^^^^^^^^^^^ `*u8` doesn't implement `PlainData`
     │
-    ┌─ src/ptr.fe:263:25
+    ┌─ src/ptr.fe:269:25
     │
-263 │         where T: Copy + PlainData
+269 │         where T: Copy + PlainData
     │                         --------- required by this bound on `into_buffer`
 
 error[6-0003]: trait bound is not satisfied
@@ -56,9 +56,9 @@ error[6-0003]: trait bound is not satisfied
     │       `Handle` doesn't implement `PlainData`
     │       trait bound `*u8: PlainData` is not satisfied
     │
-    ┌─ src/ptr.fe:254:18
+    ┌─ src/ptr.fe:260:18
     │
-254 │         where T: PlainData
+260 │         where T: PlainData
     │                  --------- required by this bound on `span`
 
 error[6-0003]: trait bound is not satisfied
@@ -67,9 +67,9 @@ error[6-0003]: trait bound is not satisfied
  86 │     a.span().len()
     │       ^^^^ `Uneven` doesn't implement `PlainData`
     │
-    ┌─ src/ptr.fe:254:18
+    ┌─ src/ptr.fe:260:18
     │
-254 │         where T: PlainData
+260 │         where T: PlainData
     │                  --------- required by this bound on `span`
 
 error[6-0003]: trait bound is not satisfied
@@ -78,9 +78,9 @@ error[6-0003]: trait bound is not satisfied
  97 │     a.span().len() + b.span().len() + c.span().len() + d.span().len()
     │       ^^^^ `Leak` doesn't implement `PlainData`
     │
-    ┌─ src/ptr.fe:254:18
+    ┌─ src/ptr.fe:260:18
     │
-254 │         where T: PlainData
+260 │         where T: PlainData
     │                  --------- required by this bound on `span`
 
 error[6-0003]: trait bound is not satisfied
@@ -89,9 +89,9 @@ error[6-0003]: trait bound is not satisfied
  97 │     a.span().len() + b.span().len() + c.span().len() + d.span().len()
     │                        ^^^^ `LeakPayload` doesn't implement `PlainData`
     │
-    ┌─ src/ptr.fe:254:18
+    ┌─ src/ptr.fe:260:18
     │
-254 │         where T: PlainData
+260 │         where T: PlainData
     │                  --------- required by this bound on `span`
 
 error[6-0003]: trait bound is not satisfied
@@ -100,9 +100,9 @@ error[6-0003]: trait bound is not satisfied
  97 │     a.span().len() + b.span().len() + c.span().len() + d.span().len()
     │                                         ^^^^ `LeakPtr` doesn't implement `PlainData`
     │
-    ┌─ src/ptr.fe:254:18
+    ┌─ src/ptr.fe:260:18
     │
-254 │         where T: PlainData
+260 │         where T: PlainData
     │                  --------- required by this bound on `span`
 
 error[6-0003]: trait bound is not satisfied
@@ -111,9 +111,9 @@ error[6-0003]: trait bound is not satisfied
  97 │     a.span().len() + b.span().len() + c.span().len() + d.span().len()
     │                                                          ^^^^ `EmptyPayload` doesn't implement `PlainData`
     │
-    ┌─ src/ptr.fe:254:18
+    ┌─ src/ptr.fe:260:18
     │
-254 │         where T: PlainData
+260 │         where T: PlainData
     │                  --------- required by this bound on `span`
 
 error[6-0003]: trait bound is not satisfied
@@ -122,9 +122,9 @@ error[6-0003]: trait bound is not satisfied
 102 │     a.span().len()
     │       ^^^^ `T` doesn't implement `PlainData`
     │
-    ┌─ src/ptr.fe:254:18
+    ┌─ src/ptr.fe:260:18
     │
-254 │         where T: PlainData
+260 │         where T: PlainData
     │                  --------- required by this bound on `span`
 
 error[6-0028]: trait implemented by the compiler

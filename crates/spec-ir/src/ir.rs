@@ -360,11 +360,13 @@ impl<'db> IrExport<'db> {
             }));
         }
         let init_key = identity_semantic_instance_key(db, BodyOwner::ContractInit { contract });
-        let init_decode = match init_callees(db, contract)? {
+        // The compiler's deployment code decodes the arguments from the code
+        // where they lie (`synthetic.rs`).
+        let init_decode = match init_callees(db, contract, "std::evm::CodeArgs")? {
             Some(callees) => Some(json!({
                 "decoderNew": self.func(callees.decoder_new)?,
                 "decodePayload": self.func(callees.decode_payload)?,
-                "spanTy": self.ty(callees.span_ty)?,
+                "inputTy": self.ty(callees.input_ty)?,
             })),
             None => None,
         };

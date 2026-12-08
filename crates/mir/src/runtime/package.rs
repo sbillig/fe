@@ -1369,7 +1369,7 @@ fn contract_init_abi_plan<'db>(
                 db,
                 contract.scope(),
                 contract.init_args_ty(db),
-                memory_span_ty(db, contract.scope())?,
+                code_args_ty(db, contract.scope())?,
             )?,
             projected_fields,
         }
@@ -2234,12 +2234,12 @@ fn visible_recv_arg_fields<'db>(
         .into_boxed_slice()
 }
 
-fn memory_span_ty<'db>(
+fn code_args_ty<'db>(
     db: &'db dyn MirDb,
     scope: hir::hir_def::scope_graph::ScopeId<'db>,
 ) -> Result<TyId<'db>, LowerError> {
-    resolve_lib_type_path(db, scope, "core::ptr::MemSpan")
-        .ok_or_else(|| LowerError::Unsupported("missing core::ptr::MemSpan".to_string()))
+    resolve_lib_type_path(db, scope, "std::evm::CodeArgs")
+        .ok_or_else(|| LowerError::Unsupported("missing std::evm::CodeArgs".to_string()))
 }
 
 fn make_runtime_object<'db>(

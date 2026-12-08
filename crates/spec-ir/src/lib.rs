@@ -197,20 +197,21 @@ pub fn arm_callees<'db>(
     })
 }
 
-/// What the compiler's deployment code calls to decode the constructor
-/// arguments: `Abi::decoder_new` and `Decode::decode_payload` at the tuple of
-/// `init`'s parameter types, which decodes from a `core::ptr::MemSpan`.
+/// What deployment code calls to decode the constructor arguments:
+/// `Abi::decoder_new` and `Decode::decode_payload` at the tuple of `init`'s
+/// parameter types, which decodes from an input of type `input_ty`.
 pub struct InitCallees<'db> {
     pub decoder_new: SemanticInstanceKey<'db>,
     pub decode_payload: SemanticInstanceKey<'db>,
-    pub span_ty: TyId<'db>,
+    pub input_ty: TyId<'db>,
 }
 
 /// The callees of the deployment code of `contract`, if `init` takes
-/// arguments.
+/// arguments, decoding from the library type at the path `input`.
 pub fn init_callees<'db>(
     db: &'db dyn HirAnalysisDb,
     contract: Contract<'db>,
+    input: &str,
 ) -> Result<Option<InitCallees<'db>>, Unsupported> {
     let scope = contract.scope();
     let missing = |what: &str| Unsupported(format!("init_entry: missing `{what}`"));
@@ -222,7 +223,7 @@ pub fn init_callees<'db>(
     let lib_ty = |path: &str| resolve_lib_type_path(db, scope, path).ok_or_else(|| missing(path));
     let abi = lib_ty("std::abi::Sol")?;
     let decoder_ty = lib_ty("std::abi::sol::SolDecoder")?;
-    let span_ty = lib_ty("core::ptr::MemSpan")?;
+    let input_ty = lib_ty(input)?;
     let method = |segments: &[&str], inst_args: Vec<TyId<'db>>, method: &str, own: &[TyId<'db>]| {
         let def =
             resolve_core_trait(db, scope, segments).ok_or_else(|| missing(&segments.join("::")))?;
@@ -248,9 +249,9 @@ pub fn init_callees<'db>(
             &["abi", "Decode"],
             vec![args_ty, abi],
             "decode_payload",
-            &[decoder_ty, span_ty],
+            &[decoder_ty, input_ty],
         )?,
-        span_ty,
+        input_ty,
     }))
 }
 

@@ -1478,13 +1478,16 @@ impl<'db> Module<'db> {
         let instance = SemanticInstance::new(db, identity_semantic_instance_key(db, owner));
         let normalized = normalize_semantic_body(db, instance)
             .map_err(|_| Unsupported("init: body does not normalize".to_string()))?;
-        if let Some(callees) = init_callees(db, contract)? {
+        // The model's entry takes the arguments as bytes, so it decodes them
+        // from a memory copy, as the compiler's entry did before it read
+        // them from the code (`std::evm::CodeArgs`).
+        if let Some(callees) = init_callees(db, contract, "core::ptr::MemSpan")? {
             let decoder_new = self.instance(callees.decoder_new, Carriers::default())?;
             // The input is a view: the value itself if a span is a snapshot.
             let input = (!ty_is_snapshot(
                 db,
                 contract.scope(),
-                callees.span_ty,
+                callees.input_ty,
                 PredicateListId::empty_list(db),
             ))
             .then_some(Carrier::Value);
@@ -1492,7 +1495,7 @@ impl<'db> Module<'db> {
                 callees.decode_payload,
                 vec![Some(Carrier::Value), input].into(),
             )?;
-            let span = self.value_ty(callees.span_ty)?;
+            let span = self.value_ty(callees.input_ty)?;
             writeln!(lines, "  let {size} := UInt256.ofNat {bytes_in}.size").unwrap();
             writeln!(
                 lines,
