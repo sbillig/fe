@@ -1964,6 +1964,7 @@ impl<'db> SemanticInstance<'db> {
             runtime_builtin_func_kind(db, func),
             Some(
                 RuntimeBuiltinFuncKind::ReturnData
+                    | RuntimeBuiltinFuncKind::ReturnWord
                     | RuntimeBuiltinFuncKind::Revert
                     | RuntimeBuiltinFuncKind::RevertEmpty
                     | RuntimeBuiltinFuncKind::SelfDestruct

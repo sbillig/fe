@@ -585,7 +585,8 @@ where
     }
 
     /// `fn encode(self, _ out: core::abi::AbiFrame)`, writing `fields` in
-    /// the head/tail layout of `Self`.
+    /// the head/tail layout of `Self`, and for one field `fn encode_word(self)
+    /// -> u256`, the field's own word.
     pub(super) fn encode_func(&mut self, fields: &[(IdentId<'db>, TypeId<'db>)]) {
         let out_ident = self.generated_ident("out");
         let frame_ty = self.ty_path(self.path_from_root(self.roots.core, &["abi", "AbiFrame"]));
@@ -600,6 +601,38 @@ where
             None,
             FuncModifiers::new(Visibility::Private, false, false, false),
             |body| body.encode_fields(fields, out_ident),
+        );
+
+        let &[(field, field_ty)] = fields else {
+            return;
+        };
+        let encode = self.core_abi_trait_ref_sol("Encode");
+        let params = self.params([self.param_self()]);
+        self.func_with_body_inline_always(
+            self.ident("encode_word"),
+            self.empty_generic_params(),
+            params,
+            Some(self.ty_ident(self.ident("u256"))),
+            FuncModifiers::new(Visibility::Private, false, false, false),
+            |body| {
+                let db = body.db();
+                let self_expr = body.path_expr(PathId::from_ident(db, IdentId::make_self(db)));
+                let field_value = body.push_expr(Expr::Field(
+                    self_expr,
+                    Partial::Present(FieldIndex::Ident(field)),
+                ));
+                let qualified = PathId::new(
+                    db,
+                    PathKind::QualifiedType {
+                        type_: field_ty,
+                        trait_: encode,
+                    },
+                    None,
+                );
+                let callee = body.path_expr(qualified.push_str(db, "encode_word"));
+                let word = body.call_expr(callee, vec![field_value]);
+                body.emit_return(Some(word));
+            },
         );
     }
 }

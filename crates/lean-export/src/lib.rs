@@ -149,6 +149,7 @@ const PRELUDE: &[&str] = &[
     "pure",
     "readPaddedWord",
     "returnData",
+    "returnWord",
     "returndatacopy",
     "returndatasize",
     "revertData",
@@ -1897,6 +1898,7 @@ impl<'db> Module<'db> {
                 builtin,
                 Some(
                     RuntimeBuiltinFuncKind::ReturnData
+                        | RuntimeBuiltinFuncKind::ReturnWord
                         | RuntimeBuiltinFuncKind::Stop
                         | RuntimeBuiltinFuncKind::SelfDestruct
                 )
@@ -5624,6 +5626,7 @@ impl<'db> BodyExporter<'_, 'db> {
             Kind::Revert => "revertData",
             Kind::RevertEmpty => "revertEmpty",
             Kind::ReturnData => "returnData",
+            Kind::ReturnWord => "returnWord",
             Kind::Stop => "stopCall",
             Kind::Panic | Kind::Todo => "trap",
             Kind::PanicCode => "panicCode",
@@ -5634,13 +5637,14 @@ impl<'db> BodyExporter<'_, 'db> {
             Kind::Revert
                 | Kind::RevertEmpty
                 | Kind::ReturnData
+                | Kind::ReturnWord
                 | Kind::Stop
                 | Kind::Panic
                 | Kind::Todo
                 | Kind::PanicCode
         );
         // A halt where the body holds lane copies, or unwinds.
-        if matches!(kind, Kind::ReturnData | Kind::Stop)
+        if matches!(kind, Kind::ReturnData | Kind::ReturnWord | Kind::Stop)
             && let Some(flush) = self.halt_flush(None, false, false)?
         {
             let unwound = self.derived(result, "u");

@@ -4166,6 +4166,10 @@ impl<'db> RmirEmitter<'db> {
                     len: *len,
                 })
             }
+            RuntimeBuiltinFuncKind::ReturnWord => {
+                let [word] = args else { return None };
+                LoweredBuiltinCall::Terminator(RTerminator::ReturnWord { word: *word })
+            }
             RuntimeBuiltinFuncKind::SelfDestruct => {
                 let [beneficiary] = args else { return None };
                 LoweredBuiltinCall::Terminator(RTerminator::SelfDestruct {

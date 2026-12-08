@@ -52,16 +52,23 @@ enum HaltKind {
     Return = 1,
     Stop = 2,
     SelfDestruct = 3,
+    ReturnWord = 4,
 }
 
 impl HaltKind {
-    const ALL: [Self; 3] = [Self::Return, Self::Stop, Self::SelfDestruct];
+    const ALL: [Self; 4] = [
+        Self::Return,
+        Self::Stop,
+        Self::SelfDestruct,
+        Self::ReturnWord,
+    ];
 
     fn of(terminator: &RTerminator<'_>) -> Option<Self> {
         match terminator {
             RTerminator::ReturnData { .. } => Some(Self::Return),
             RTerminator::Stop => Some(Self::Stop),
             RTerminator::SelfDestruct { .. } => Some(Self::SelfDestruct),
+            RTerminator::ReturnWord { .. } => Some(Self::ReturnWord),
             _ => None,
         }
     }
@@ -135,7 +142,7 @@ fn halt_kinds_cycle_initial<'db>(
 }
 
 /// The halt record an unwinding variant takes last: the halt's kind, its
-/// return data's address and its length or beneficiary, in that order.
+/// return data's address and its length, word or beneficiary, in that order.
 fn halt_record_layout<'db>(db: &'db dyn MirDb) -> LayoutId<'db> {
     LayoutId::new(
         db,
@@ -744,6 +751,9 @@ impl<'db> Unwinder<'_, 'db> {
             HaltKind::SelfDestruct => RTerminator::SelfDestruct {
                 beneficiary: self.load_record(block, WORD, word_class(), origin),
             },
+            HaltKind::ReturnWord => RTerminator::ReturnWord {
+                word: self.load_record(block, WORD, word_class(), origin),
+            },
         };
         self.terminate(block, terminator, origin);
     }
@@ -782,8 +792,8 @@ impl<'db> Unwinder<'_, 'db> {
                 self.store_record(block, DATA, data, origin);
                 self.store_record(block, WORD, len, origin);
             }
-            RTerminator::SelfDestruct { beneficiary } => {
-                self.store_record(block, WORD, beneficiary, origin);
+            RTerminator::SelfDestruct { beneficiary: word } | RTerminator::ReturnWord { word } => {
+                self.store_record(block, WORD, word, origin);
             }
             _ => {}
         }

@@ -63,9 +63,11 @@ std Evm_return_data extern std::evm::ops::return_data
 std Evm_return_value_Sol_Address unsafe-block 1 of 3
 std Evm_return_value_Sol_Address unsafe-block 2 of 3
 std Evm_return_value_Sol_Address unsafe-block 3 of 3
+std Evm_return_value_Sol_Address extern std::evm::ops::return_word
 std Evm_return_value_Sol_u256 unsafe-block 1 of 3
 std Evm_return_value_Sol_u256 unsafe-block 2 of 3
 std Evm_return_value_Sol_u256 unsafe-block 3 of 3
+std Evm_return_value_Sol_u256 extern std::evm::ops::return_word
 std Sol_decode_error extern std::evm::ops::revert_empty
 std Sol_validate_runtime_head extern std::evm::ops::revert_empty
 std bubble_last_revert unsafe-block 1 of 1

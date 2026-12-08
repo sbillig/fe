@@ -1152,10 +1152,10 @@ fn packed_hash_exports_only_numeric_words(fixture: Fixture<&str>) {
                 !body.contains("phi "),
                 "conversion loop in {level:?}:\n{body}"
             );
-            // Four ABI return stores, in addition to each preimage's numeric words.
+            // Each preimage's numeric words; the returned words are stored nowhere.
             assert_eq!(
                 body.matches("mstore ").count(),
-                1 + 1 + 2 + 3 + 4,
+                1 + 1 + 2 + 3,
                 "stores in {level:?}:\n{body}"
             );
             let mut widths = Vec::new();
@@ -1315,8 +1315,8 @@ fn fixed_array_pair_read_leaves_no_loop(fixture: Fixture<&str>) {
         !ir.contains("obj.") && !ir.contains("phi") && !ir.contains("mload"),
         "the pair should leave no array object, loop or load from memory:\n{ir}"
     );
-    // The only allocation left holds the return value.
-    assert_eq!(ir.matches("evm_malloc").count(), 1, "{ir}");
+    // The returned word needs no allocation either.
+    assert!(!ir.contains("evm_malloc"), "{ir}");
 }
 
 #[dir_test(dir: "$CARGO_MANIFEST_DIR/tests/fixtures/sonatina_ir_semantic", glob: "dynamically_indexed_value_is_stored_once.fe")]
