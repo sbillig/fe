@@ -38,7 +38,7 @@ use crate::{Unsupported, arg_position, arm_names, effect_input};
 
 /// The version of the format [`export_link2`] writes. A change to the format
 /// changes it.
-pub const LINK2_VERSION: u32 = 2;
+pub const LINK2_VERSION: u32 = 3;
 
 /// The link-2 record of `contract`, whose module's functions lowering emitted
 /// `functions` for (`codegen::emit_module_link2_lowering`). Bodies and
@@ -828,10 +828,14 @@ fn runs(positions: Vec<UPosition>) -> Vec<Value> {
     ranges.into_iter().map(range_json).collect()
 }
 
-/// How the plan carries a value of runtime class `class` (the proof's
-/// `Fe.Link2.Class`); a class it has no constructor for yet is a gap.
+/// How the plan carries a value of runtime class `class`. The proof's
+/// `Fe.Link2.Class` has constructors for words, `erased` and whole storage
+/// references; any other class is a `class` gap of its kind, written as far
+/// as the record describes it: a memory pointer as its word, a code or lane
+/// provider as its space and view, a constant or an object reference as its
+/// view, and the rest as `{"unsupported": kind}`.
 fn class(class: &RuntimeClass<'_>, gaps: &mut Vec<Value>) -> Value {
-    let unsupported = match class {
+    let (kind, written) = match class {
         RuntimeClass::Scalar(ScalarClass {
             repr: ScalarRepr::Int { bits, signed },
             role: ScalarRole::Plain,
@@ -849,26 +853,80 @@ fn class(class: &RuntimeClass<'_>, gaps: &mut Vec<Value>) -> Value {
             view: RefView::Whole,
             ..
         } => return json!({ "stateRef": super::space(*space) }),
-        RuntimeClass::Scalar(_) => "scalar",
-        RuntimeClass::AggregateValue { .. } => "aggregate",
+        RuntimeClass::Scalar(ScalarClass {
+            repr: ScalarRepr::Int { bits, signed },
+            role: ScalarRole::Pointer,
+        }) => (
+            "scalar",
+            Some(json!({ "scalar": {
+                "role": "pointer",
+                "space": "memory",
+                "word": { "bits": bits, "signed": signed },
+            } })),
+        ),
+        RuntimeClass::Ref {
+            kind:
+                RefKind::Provider {
+                    space: space @ AddressSpace::Code,
+                    ..
+                },
+            view,
+            ..
+        }
+        | RuntimeClass::Ref {
+            kind: RefKind::Provider { space, .. },
+            view: view @ RefView::Lane(_),
+            ..
+        } => (
+            "providerRef",
+            Some(
+                json!({ "providerRef": { "space": super::space(*space), "view": view_json(view) } }),
+            ),
+        ),
+        RuntimeClass::Ref {
+            kind: RefKind::Const,
+            view,
+            ..
+        } => (
+            "constRef",
+            Some(json!({ "constRef": { "view": view_json(view) } })),
+        ),
         RuntimeClass::Ref {
             kind: RefKind::Object,
+            view,
             ..
-        } => "objectRef",
+        } => (
+            "objectRef",
+            Some(json!({ "objectRef": { "view": view_json(view) } })),
+        ),
+        RuntimeClass::Scalar(_) => ("scalar", None),
+        RuntimeClass::AggregateValue { .. } => ("aggregate", None),
         RuntimeClass::Ref {
             kind: RefKind::Provider { .. },
             ..
-        } => "providerRef",
+        } => ("providerRef", None),
         RuntimeClass::Ref {
             kind: RefKind::Native,
             ..
-        } => "nativeRef",
-        RuntimeClass::Ref {
-            kind: RefKind::Const,
-            ..
-        } => "constRef",
-        RuntimeClass::RawAddr { .. } => "rawAddr",
+        } => ("nativeRef", None),
+        RuntimeClass::RawAddr { .. } => ("rawAddr", None),
     };
-    gaps.push(json!({ "kind": "class", "class": unsupported }));
-    json!({ "unsupported": unsupported })
+    gaps.push(json!({ "kind": "class", "class": kind }));
+    written.unwrap_or_else(|| json!({ "unsupported": kind }))
+}
+
+/// What a reference views of its referent: `"whole"`, `{"variant": i}` (an
+/// enum variant's fields), or `{"lane": {"offset", "width", "shared"}}` (the
+/// bytes of a storage word a packed field takes, from the low-order end, and
+/// whether other fields share the word).
+fn view_json(view: &RefView<'_>) -> Value {
+    match view {
+        RefView::Whole => json!("whole"),
+        RefView::EnumVariant(variant) => json!({ "variant": variant.index }),
+        RefView::Lane(lane) => json!({ "lane": {
+            "offset": lane.byte_offset,
+            "width": lane.byte_width,
+            "shared": lane.shared,
+        } }),
+    }
 }

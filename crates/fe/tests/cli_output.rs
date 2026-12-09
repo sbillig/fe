@@ -5963,7 +5963,7 @@ fn return_value_gap<'a>(record: &'a Value, kind: &str) -> (&'a Value, &'a Value)
 #[test]
 fn test_cli_build_emit_link2_records_store_plans() {
     let (record, sidecar) = store_link2();
-    assert_eq!(record["version"], 2);
+    assert_eq!(record["version"], 3);
     // One plan for each function of the module the sidecar holds.
     let mut functions: Vec<_> = sidecar["ir_unoptimized"]
         .as_str()
@@ -6165,6 +6165,137 @@ fn test_cli_build_emit_link2_names_projection_calls() {
                 .iter()
                 .any(|stmt| stmt["n"] == n)
         );
+    }
+}
+
+/// A contract whose plans carry each reference class the record describes.
+const LINK2_CLASSES: &str = "msg ClassMsg {
+    #[selector = 0x01]
+    Bump -> u256,
+    #[selector = 0x02]
+    Clamp { x: u256 } -> u256,
+}
+
+struct Range {
+    lo: u256,
+    hi: u256,
+}
+
+impl Copy for Range {}
+
+const LIMITS: Range = Range { lo: 0x10, hi: 0x20 }
+
+fn clamp(_ r: Range, _ x: u256) -> u256 {
+    if x < r.lo { r.lo } else if x > r.hi { r.hi } else { x }
+}
+
+fn bump() uses (value: mut u8) {
+    value += 1
+}
+
+pub contract Classes {
+    base: u256,
+    mut a: u8,
+    mut b: u8,
+
+    init(start: u256) uses (mut base) {
+        base = start
+    }
+
+    recv ClassMsg {
+        Bump -> u256 uses (mut a, mut b) {
+            with (mut b) {
+                bump()
+            }
+            (a as u256) + (b as u256)
+        }
+        Clamp { x } -> u256 uses (base) {
+            clamp(LIMITS, x) + base
+        }
+    }
+}
+";
+
+#[test]
+fn test_cli_build_emit_link2_writes_reference_classes() {
+    let temp = tempdir().expect("tempdir");
+    let source = temp.path().join("classes.fe");
+    fs::write(&source, LINK2_CLASSES).expect("write source");
+    let out_dir = temp.path().join("out");
+    let (output, exit_code) = run_fe_main(&[
+        "build",
+        "--emit",
+        "link2",
+        "--out-dir",
+        out_dir.to_str().expect("out utf8"),
+        source.to_str().expect("source utf8"),
+    ]);
+    assert_eq!(exit_code, 0, "fe build failed:\n{output}");
+    let record = read_json(&out_dir.join("Classes.link2.json"));
+    let plans = record["plans"].as_array().expect("plans");
+    let plan = |symbol: &str| {
+        plans
+            .iter()
+            .find(|plan| plan["symbol"] == symbol)
+            .unwrap_or_else(|| panic!("no plan of {symbol}"))
+    };
+    let class_gaps = |symbol: &str| -> Vec<Value> {
+        plan(symbol)["gaps"]
+            .as_array()
+            .expect("gaps")
+            .iter()
+            .filter(|gap| gap["kind"] == "class")
+            .map(|gap| gap["class"].clone())
+            .collect()
+    };
+    // `a` and `b` share a storage word: each effect is a reference to its lane.
+    let lane = |offset: u8| {
+        json!({ "providerRef": {
+            "space": "storage",
+            "view": { "lane": { "offset": offset, "width": 1, "shared": true } },
+        } })
+    };
+    assert_eq!(
+        plan("__Classes_recv_0_0")["params"],
+        json!([
+            { "input": { "effect": 1 }, "class": lane(0) },
+            { "input": { "effect": 2 }, "class": lane(1) },
+        ])
+    );
+    // `base` is set only by `init`, so the runtime reads it from the code.
+    assert_eq!(
+        plan("__Classes_recv_0_1")["params"][1],
+        json!({ "input": { "effect": 0 }, "class": { "providerRef": { "space": "code", "view": "whole" } } })
+    );
+    // `clamp` reads the constant `LIMITS` by reference.
+    let const_ref = json!({ "constRef": { "view": "whole" } });
+    assert_eq!(plan("clamp")["params"][0]["class"], const_ref);
+    assert_eq!(plan("clamp")["origin"]["body"]["params"][0], const_ref);
+    // `bump` gets a reference to a memory copy of the lane `b`.
+    assert_eq!(
+        plan("bump")["params"],
+        json!([{ "input": { "effect": 0 }, "class": { "objectRef": { "view": "whole" } } }])
+    );
+    assert_eq!(
+        plan("alloc_bytes")["ret"],
+        json!({ "scalar": {
+            "role": "pointer",
+            "space": "memory",
+            "word": { "bits": 256, "signed": false },
+        } })
+    );
+    // Each is still a `class` gap: the proof's `Class` has no constructor for it.
+    assert_eq!(
+        class_gaps("__Classes_recv_0_0"),
+        vec![json!("providerRef"); 2]
+    );
+    assert_eq!(class_gaps("clamp"), vec![json!("constRef"); 2]);
+    assert_eq!(class_gaps("bump"), [json!("objectRef")]);
+    assert_eq!(class_gaps("alloc_bytes"), [json!("scalar")]);
+    // No constant or object reference is left unsupported.
+    let text = record.to_string();
+    for kind in ["constRef", "objectRef"] {
+        assert!(!text.contains(&format!("{{\"unsupported\":\"{kind}\"}}")));
     }
 }
 
