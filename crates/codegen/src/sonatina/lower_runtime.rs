@@ -1763,6 +1763,7 @@ impl<'ctx, 'db, 'a, I: LoweringInstSet + 'static> FunctionLowerer<'ctx, 'db, 'a,
             .collect();
         let mut positions = FxHashMap::default();
         let mut phi_positions = FxHashMap::default();
+        let mut terminators = FxHashMap::default();
         let mut phis = Vec::new();
         for block in func.layout.iter_block() {
             let (mut index, mut phi) = (0, 0);
@@ -1796,7 +1797,9 @@ impl<'ctx, 'db, 'a, I: LoweringInstSet + 'static> FunctionLowerer<'ctx, 'db, 'a,
                         },
                     );
                     phi += 1;
-                } else if !func.dfg.is_terminator(inst) {
+                } else if func.dfg.is_terminator(inst) {
+                    terminators.insert(inst, block.as_u32());
+                } else {
                     positions.insert(
                         inst,
                         UPosition {
@@ -1846,6 +1849,13 @@ impl<'ctx, 'db, 'a, I: LoweringInstSet + 'static> FunctionLowerer<'ctx, 'db, 'a,
                     let value = func.dfg.inst_result(inst)?;
                     (!record.phis.contains_key(&value)).then_some(*position)
                 })
+                .collect(),
+            terms: stmt
+                .insts
+                .clone()
+                .map(|index| InstId(index as u32))
+                .filter(|inst| !self.shared_helper_insts.contains(inst))
+                .filter_map(|inst| terminators.get(&inst).copied())
                 .collect(),
             insts: insts(stmt.insts),
             defs: stmt

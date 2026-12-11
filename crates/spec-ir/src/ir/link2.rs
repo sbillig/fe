@@ -38,7 +38,7 @@ use crate::{Unsupported, arg_position, arm_names, effect_input};
 
 /// The version of the format [`export_link2`] writes. A change to the format
 /// changes it.
-pub const LINK2_VERSION: u32 = 1;
+pub const LINK2_VERSION: u32 = 3;
 
 /// The link-2 record of `contract`, whose module's functions lowering emitted
 /// `functions` for (`codegen::emit_module_link2_lowering`). Bodies and
@@ -390,9 +390,9 @@ fn plan_body<'db>(
         .as_ref()
         .expect("a lowered body records its sites");
     // The lowerings of each piece of normalized code, in MIR order, and the
-    // instructions no normalized code owns.
+    // instructions and terminators no normalized code owns.
     let mut lowered: FxHashMap<NSite, Vec<&LoweredStmt>> = FxHashMap::default();
-    let mut unsited = 0;
+    let (mut unsited, mut unsited_terms) = (Vec::new(), Vec::new());
     for (block, origins) in body.stmt_origins.iter().enumerate() {
         let stmts = function.stmts.get(block).map_or(&[][..], Vec::as_slice);
         let terminator = function.terminators.get(block).and_then(Option::as_ref);
@@ -407,27 +407,35 @@ fn plan_body<'db>(
         {
             match site {
                 Some(site) => lowered.entry(site).or_default().push(stmt),
-                None => unsited += stmt.insts.len(),
+                None => {
+                    unsited.extend_from_slice(&stmt.insts);
+                    unsited_terms.extend_from_slice(&stmt.terms);
+                }
             }
         }
     }
-    if unsited > 0 {
-        gaps.push(json!({ "kind": "unsited", "insts": unsited }));
+    if !unsited.is_empty() || !unsited_terms.is_empty() {
+        unsited.sort_unstable();
+        unsited_terms.sort_unstable();
+        gaps.push(json!({ "kind": "unsited", "at": runs(unsited), "terms": unsited_terms }));
     }
     if sites.unwound {
         gaps.push(json!({ "kind": "unwound" }));
     }
-    let projection_call = runtime
+    let mut projection_calls: Vec<_> = runtime
         .blocks
         .iter()
         .flat_map(|block| &block.statements)
-        .any(|statement| {
+        .filter(|statement| {
             matches!(&statement.kind, NStatementKind::Define {
                 expr: NExpr::Call { callee, .. }, ..
             } if SemanticInstance::new(db, callee.key).is_projection(db))
-        });
-    if projection_call {
-        gaps.push(json!({ "kind": "projectionCall" }));
+        })
+        .map(|statement| statement.id.index())
+        .collect();
+    if !projection_calls.is_empty() {
+        projection_calls.sort_unstable();
+        gaps.push(json!({ "kind": "projectionCall", "n": projection_calls }));
     }
 
     // Blocks: each normalized block's chain, the edges that pass arguments,
@@ -498,16 +506,7 @@ fn plan_body<'db>(
                 position.index,
             )
         });
-        let mut ranges: Vec<(u32, u32, u32)> = Vec::new();
-        for position in positions {
-            match ranges.last_mut() {
-                Some((block, _, stop)) if *block == position.block && *stop == position.index => {
-                    *stop += 1
-                }
-                _ => ranges.push((position.block, position.index, position.index + 1)),
-            }
-        }
-        ranges.into_iter().map(range_json).collect()
+        runs(positions)
     };
     let positions = |site: NSite| -> Vec<UPosition> {
         lowered
@@ -814,10 +813,29 @@ fn range_json((block, start, stop): (u32, u32, u32)) -> Value {
     json!({ "block": block, "start": start, "stop": stop })
 }
 
-/// How the plan carries a value of runtime class `class` (the proof's
-/// `Fe.Link2.Class`); a class it has no constructor for yet is a gap.
+/// The ranges of `positions`, in their order: one range for each run of
+/// consecutive instructions of a block.
+fn runs(positions: Vec<UPosition>) -> Vec<Value> {
+    let mut ranges: Vec<(u32, u32, u32)> = Vec::new();
+    for position in positions {
+        match ranges.last_mut() {
+            Some((block, _, stop)) if *block == position.block && *stop == position.index => {
+                *stop += 1
+            }
+            _ => ranges.push((position.block, position.index, position.index + 1)),
+        }
+    }
+    ranges.into_iter().map(range_json).collect()
+}
+
+/// How the plan carries a value of runtime class `class`. The proof's
+/// `Fe.Link2.Class` has constructors for words, `erased` and whole storage
+/// references; any other class is a `class` gap of its kind, written as far
+/// as the record describes it: a memory pointer as its word, a code or lane
+/// provider as its space and view, a constant or an object reference as its
+/// view, and the rest as `{"unsupported": kind}`.
 fn class(class: &RuntimeClass<'_>, gaps: &mut Vec<Value>) -> Value {
-    let unsupported = match class {
+    let (kind, written) = match class {
         RuntimeClass::Scalar(ScalarClass {
             repr: ScalarRepr::Int { bits, signed },
             role: ScalarRole::Plain,
@@ -835,26 +853,80 @@ fn class(class: &RuntimeClass<'_>, gaps: &mut Vec<Value>) -> Value {
             view: RefView::Whole,
             ..
         } => return json!({ "stateRef": super::space(*space) }),
-        RuntimeClass::Scalar(_) => "scalar",
-        RuntimeClass::AggregateValue { .. } => "aggregate",
+        RuntimeClass::Scalar(ScalarClass {
+            repr: ScalarRepr::Int { bits, signed },
+            role: ScalarRole::Pointer,
+        }) => (
+            "scalar",
+            Some(json!({ "scalar": {
+                "role": "pointer",
+                "space": "memory",
+                "word": { "bits": bits, "signed": signed },
+            } })),
+        ),
+        RuntimeClass::Ref {
+            kind:
+                RefKind::Provider {
+                    space: space @ AddressSpace::Code,
+                    ..
+                },
+            view,
+            ..
+        }
+        | RuntimeClass::Ref {
+            kind: RefKind::Provider { space, .. },
+            view: view @ RefView::Lane(_),
+            ..
+        } => (
+            "providerRef",
+            Some(
+                json!({ "providerRef": { "space": super::space(*space), "view": view_json(view) } }),
+            ),
+        ),
+        RuntimeClass::Ref {
+            kind: RefKind::Const,
+            view,
+            ..
+        } => (
+            "constRef",
+            Some(json!({ "constRef": { "view": view_json(view) } })),
+        ),
         RuntimeClass::Ref {
             kind: RefKind::Object,
+            view,
             ..
-        } => "objectRef",
+        } => (
+            "objectRef",
+            Some(json!({ "objectRef": { "view": view_json(view) } })),
+        ),
+        RuntimeClass::Scalar(_) => ("scalar", None),
+        RuntimeClass::AggregateValue { .. } => ("aggregate", None),
         RuntimeClass::Ref {
             kind: RefKind::Provider { .. },
             ..
-        } => "providerRef",
+        } => ("providerRef", None),
         RuntimeClass::Ref {
             kind: RefKind::Native,
             ..
-        } => "nativeRef",
-        RuntimeClass::Ref {
-            kind: RefKind::Const,
-            ..
-        } => "constRef",
-        RuntimeClass::RawAddr { .. } => "rawAddr",
+        } => ("nativeRef", None),
+        RuntimeClass::RawAddr { .. } => ("rawAddr", None),
     };
-    gaps.push(json!({ "kind": "class", "class": unsupported }));
-    json!({ "unsupported": unsupported })
+    gaps.push(json!({ "kind": "class", "class": kind }));
+    written.unwrap_or_else(|| json!({ "unsupported": kind }))
+}
+
+/// What a reference views of its referent: `"whole"`, `{"variant": i}` (an
+/// enum variant's fields), or `{"lane": {"offset", "width", "shared"}}` (the
+/// bytes of a storage word a packed field takes, from the low-order end, and
+/// whether other fields share the word).
+fn view_json(view: &RefView<'_>) -> Value {
+    match view {
+        RefView::Whole => json!("whole"),
+        RefView::EnumVariant(variant) => json!({ "variant": variant.index }),
+        RefView::Lane(lane) => json!({ "lane": {
+            "offset": lane.byte_offset,
+            "width": lane.byte_width,
+            "shared": lane.shared,
+        } }),
+    }
 }
