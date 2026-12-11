@@ -63,10 +63,12 @@
 //! (`SidecarModuleSteps`).
 //!
 //! Version 15 changes `profile.passes`: `storage_forwarding` is gone (`load_store` always forwards
-//! storage reads), and `object_module_facts`, `scalarize_module_facts`, `sccp_removes_dead_calls`,
-//! `gvn_merges_calls`, `gvn_merges_object_reads`, `object_noalias_roots`, `calldata_size_bound`,
-//! `code_size_bound`, `ext_code_size_bound` and `msize_bound` join `return_data_size_bound`
-//! (`SidecarPassOptions`).
+//! storage reads), and `object_module_facts`, `scalarize_module_facts`, `sccp_removes_dead_calls`
+//! and `gvn_merges_calls` join `return_data_size_bound`.
+//!
+//! Version 16 adds `gvn_merges_object_reads`, `object_noalias_roots`, `calldata_size_bound`,
+//! `code_size_bound`, `ext_code_size_bound` and `msize_bound` to `profile.passes`, eleven keys in
+//! all (`SidecarPassOptions`).
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -104,7 +106,7 @@ use super::{
 use crate::{Optimization, runtime_package::ensure_runtime_package_has_roots};
 
 /// The version of the sidecar format, raised with each change to it.
-pub const SIDECAR_VERSION: u32 = 15;
+pub const SIDECAR_VERSION: u32 = 16;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SonatinaSidecar {
