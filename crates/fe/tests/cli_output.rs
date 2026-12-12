@@ -6050,8 +6050,8 @@ fn test_cli_build_emit_spec_ir_records_provenance() {
     assert_eq!(exit_code, 0, "fe build failed:\n{output}");
     let contract = read_json(&out_dir.join("Store.spec-ir.json"));
     let library = read_json(&out_dir.join("spec-ir.library.json"));
-    assert_eq!(contract["version"], 2);
-    assert_eq!(library["version"], 2);
+    assert_eq!(contract["version"], 3);
+    assert_eq!(library["version"], 3);
     let provenance = &contract["provenance"];
     assert_eq!(provenance["compiler"]["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(provenance["compiler"], library["provenance"]["compiler"]);
@@ -6188,7 +6188,7 @@ fn test_cli_build_emit_link2_records_store_plans() {
     let set = plan("__Store_recv_0_1");
     assert_eq!(
         set["origin"],
-        json!({ "body": { "key": "store::Store::recv0::arm1", "params": [word], "unwinds": false } })
+        json!({ "body": { "key": "store::Store::recv<store::StoreMsg::Set>", "params": [word], "unwinds": false } })
     );
     assert_eq!(
         set["params"],
@@ -6235,7 +6235,7 @@ fn test_cli_build_emit_link2_records_store_plans() {
     let bodies = record["bodies"].as_array().expect("bodies");
     let arm = bodies
         .iter()
-        .find(|body| body["key"] == "store::Store::recv0::arm1")
+        .find(|body| body["key"] == "store::Store::recv<store::StoreMsg::Set>")
         .expect("the arm's body");
     assert_eq!(arm["exported"], true);
     assert_eq!(arm["folds"], json!([]));
