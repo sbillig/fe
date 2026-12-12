@@ -31,6 +31,7 @@ use hir::{
             SemanticInstance, SemanticInstanceKey, StructuralRepack, UnaryOp, ViewAccess,
             core_method_callee_key, drop_elaboration, eval_const_ref, fixed_string_capacity_bytes,
             identity_semantic_instance_key, normalize_semantic_body, owner_effect_bindings,
+            panic_payload_revert_key,
             reify_runtime_const_for_ty, resolved_provider_binding_for_instance_effect,
             runtime_drop_elaboration, runtime_size_bytes, semantic_may_return,
         },
@@ -57,7 +58,7 @@ use hir::{
     },
 };
 use mir::{
-    MirDb, RuntimeMemoryLayout, RuntimeMemoryOffsets, panic_payload_revert_key, runtime_needs_drop,
+    MirDb, RuntimeMemoryLayout, RuntimeMemoryOffsets, runtime_needs_drop,
     stored_class_in_instance,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1214,7 +1215,16 @@ impl<'db> BodyWriter<'_, 'db> {
                     == Some(RuntimeBuiltinFuncKind::PanicWithValue) =>
             {
                 let value_ty = self.body.values[value.value.index()].ty;
-                panic_payload_revert_key(self.ir.mir, self.body.owner.key(db), value_ty)
+                let impl_env = self.body.owner.key(db).impl_env(db);
+                panic_payload_revert_key(
+                    self.ir.mir,
+                    impl_env.normalization_scope(db),
+                    impl_env.assumptions(db),
+                    value_ty,
+                )
+                .ok()
+                .flatten()
+                .unwrap_or(callee)
             }
             _ => callee,
         }

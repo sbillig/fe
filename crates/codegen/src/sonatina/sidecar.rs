@@ -526,6 +526,7 @@ pub struct SidecarInliner {
     pub duplicated_block_penalty: i32,
     pub multi_use_inst_free_allowance: usize,
     pub multi_use_excess_inst_penalty: i32,
+    pub loop_calls_skip_multi_use_penalty: bool,
     pub loop_penalty: i32,
     pub scalarization_bonus_cap: i32,
     pub scalarization_helper_cluster_bonus: i32,
@@ -654,6 +655,7 @@ impl From<&Pipeline> for SidecarModuleSchedule {
             duplicated_block_penalty,
             multi_use_inst_free_allowance,
             multi_use_excess_inst_penalty,
+            loop_calls_skip_multi_use_penalty,
             loop_penalty,
             scalarization_bonus_cap,
             scalarization_helper_cluster_bonus,
@@ -709,6 +711,7 @@ impl From<&Pipeline> for SidecarModuleSchedule {
                 duplicated_block_penalty,
                 multi_use_inst_free_allowance,
                 multi_use_excess_inst_penalty,
+                loop_calls_skip_multi_use_penalty,
                 loop_penalty,
                 scalarization_bonus_cap,
                 scalarization_helper_cluster_bonus,
@@ -2189,7 +2192,7 @@ mod tests {
         assert_eq!(verified["late_cleanup"], "speed");
         assert_eq!(verified["stackify_search"], "greedy_wide");
         assert_eq!(verified["immediates"], "gas");
-        assert_eq!(verified["module"]["inliner"].as_object().unwrap().len(), 36);
+        assert_eq!(verified["module"]["inliner"].as_object().unwrap().len(), 37);
         assert_eq!(verified["module"]["keep_tail_callee_args"], false);
         let steps = verified["module"]["steps"].as_array().unwrap();
         assert_eq!(steps[0], json!({"kind": "inline", "passes": []}));

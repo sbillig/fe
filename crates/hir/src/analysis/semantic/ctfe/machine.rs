@@ -22,19 +22,19 @@ use crate::{
             BinaryOp, BlockedInfo, ConstDemandKind, ConstDependency, EvalFailure, EvalOutcome,
             FailReason, FieldIndex, Overflow, PrimitiveFault, RuntimeSizeError, SConst, SExpr,
             SLocalId, SOperand, SPlace, SStmt, SStmtId, SStmtKind, STerminatorKind, SemConstId,
-            SemConstScalar, SemConstValue, SemOrigin, SemanticBody, SemanticConstRef, UnaryOp,
-            VariantIndex, array_const, bool_const, bytes_const, consts::instantiate_const_template,
-            enum_const, execute_scalar_cast, execute_source_int_binary, execute_source_int_unary,
-            int_const, int_in_range, int_ty_shape, normalize_int_to_shape, runtime_size_bytes,
-            sem_const_eq, sem_const_from_ty, sem_const_ty, struct_const, tuple_const, unit_const,
-            wrapping_pow,
+            SemConstScalar, SemConstValue, SemOrigin, SemanticAccessCheckResult, SemanticBody,
+            SemanticConstRef, SemanticDiagnosticId, UnaryOp, VariantIndex, access::body_check,
+            array_const, bool_const, bytes_const, consts::instantiate_const_template, enum_const,
+            execute_scalar_cast, execute_source_int_binary, execute_source_int_unary, int_const,
+            int_in_range, int_ty_shape, normalize_int_to_shape, runtime_size_bytes, sem_const_eq,
+            sem_const_from_ty, sem_const_ty, struct_const, tuple_const, unit_const, wrapping_pow,
         },
         ty::{
             const_check::const_effects_supported,
             const_ty::{ConstTyData, ConstTyId},
             corelib::{
-                CtfeExternIntrinsic, NumericExternIntrinsic, OverflowArithmetic, concrete_usize,
-                ctfe_extern_intrinsic_kind,
+                AbortIntrinsic, CtfeExternIntrinsic, NumericExternIntrinsic, OverflowArithmetic,
+                concrete_usize, ctfe_extern_intrinsic_kind,
             },
             evidence::EvidenceList,
             normalize::normalize_ty,
@@ -43,7 +43,7 @@ use crate::{
                 BodyOwner, EffectParamSite, LocalBinding, ParamSite, infer_body,
                 inference_met_lowering_cycle,
             },
-            ty_def::{InvalidCause, TyData, TyId},
+            ty_def::{ConstAbort, InvalidCause, TyData, TyId},
         },
     },
     core::semantic::storage_slot_span,
@@ -81,10 +81,10 @@ pub enum CtfeError<'db> {
         origin: SemOrigin<'db>,
         message: Option<String>,
     },
-    /// `core::panic_code(code)` was reached.
-    Panicked {
+    /// An aborting call was reached.
+    Aborted {
         origin: SemOrigin<'db>,
-        code: U256,
+        abort: ConstAbort<'db>,
     },
     InvalidOperation {
         origin: SemOrigin<'db>,
@@ -101,6 +101,12 @@ pub enum CtfeError<'db> {
     },
     InvalidBody {
         origin: SemOrigin<'db>,
+    },
+    /// The body fails its semantic analysis, which every body that runs
+    /// must pass.
+    BodyCheckFailed {
+        origin: SemOrigin<'db>,
+        diagnostic: SemanticDiagnosticId<'db>,
     },
     DivisionByZero {
         origin: SemOrigin<'db>,
@@ -1365,14 +1371,25 @@ impl<'db, 'body> CtfeMachine<'db, 'body> {
                 }
                 // An instance that reaches the instance limits recurses
                 // without end, as evaluation past its own limit does.
-                instance
+                let body = instance
                     .admitted_body(self.db)
                     .map_err(|error| match error {
                         SemanticBodyAdmissionError::InstanceLimit(_) => {
                             CtfeError::RecursionLimitExceeded { origin }
                         }
                         _ => CtfeError::InvalidBody { origin },
-                    })
+                    })?;
+                // Evaluation runs a body as its runtime code would, so the
+                // body must pass the analysis code generation requires.
+                match body_check(self.db, instance) {
+                    SemanticAccessCheckResult::Ok { .. } => Ok(body),
+                    // A blocked body's errors are reported upstream.
+                    SemanticAccessCheckResult::Blocked(_) => Err(CtfeError::InvalidBody { origin }),
+                    SemanticAccessCheckResult::Err(diagnostic) => Err(CtfeError::BodyCheckFailed {
+                        origin: SemOrigin::Body(owner),
+                        diagnostic: *diagnostic,
+                    }),
+                }
             }
         }
     }
@@ -1816,12 +1833,20 @@ impl<'db, 'body> CtfeMachine<'db, 'body> {
             Some(CtfeExternIntrinsic::TrailingZeros) => {
                 self.eval_bit_count(false, result_ty, args, origin)
             }
-            Some(CtfeExternIntrinsic::PanicCode) => {
-                let [code] = args else {
-                    return Err(CtfeError::NotConstEvaluable { origin }.into());
+            Some(CtfeExternIntrinsic::Abort(kind)) => {
+                let abort = match (kind, args) {
+                    (AbortIntrinsic::Panic, []) => ConstAbort::Panic,
+                    (AbortIntrinsic::PanicCode, [code]) => {
+                        ConstAbort::PanicCode(self.expect_u256_const(code, origin)?)
+                    }
+                    (AbortIntrinsic::PanicWithValue, [value]) => {
+                        ConstAbort::PanicWithValue(value.ty(self.db))
+                    }
+                    (AbortIntrinsic::Todo, []) => ConstAbort::Todo,
+                    (AbortIntrinsic::RevertEmpty, []) => ConstAbort::RevertEmpty,
+                    _ => return Err(CtfeError::NotConstEvaluable { origin }.into()),
                 };
-                let code = self.expect_u256_const(code, origin)?;
-                Err(CtfeError::Panicked { origin, code })
+                Err(CtfeError::Aborted { origin, abort })
             }
             Some(CtfeExternIntrinsic::SizeOf) => {
                 return self.eval_intrinsic_size_of(instance, result_ty, args, origin);

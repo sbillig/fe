@@ -28,7 +28,6 @@ use crate::analysis::name_resolution::{ResolvedVariant, is_scope_visible_from};
 pub use crate::analysis::ty::AddressSpace;
 use crate::analysis::ty::adt_def::AdtRef;
 use crate::analysis::ty::const_check::const_body_language_failure;
-use crate::analysis::ty::corelib::resolve_lib_type_path;
 use crate::analysis::ty::fold::TyFoldable;
 use crate::analysis::ty::method_table::ProbedMethod;
 use crate::analysis::ty::provider::{ProviderKind, provider_semantics};
@@ -39,7 +38,7 @@ use crate::analysis::ty::trait_resolution::constraint::{
 };
 use crate::analysis::ty::visitor::{TyVisitable, TyVisitor, walk_const_ty, walk_ty};
 use crate::hir_def::{
-    CallArg, CallableDef, FieldParent, GenericArgListId, ImplTrait, ModeMarker, Trait,
+    CallArg, CallableDef, FieldParent, GenericArgListId, IdentId, ImplTrait, ModeMarker, Trait,
     params::FuncParamMode, scope_graph::ScopeId,
 };
 use crate::{
@@ -59,7 +58,7 @@ use callable::{CallGenericArgPhase, CallGenericArgUnifyError, unify_explicit_cal
 pub use callable::{
     CallParam, Callable, EffectArgProvider, EffectProviderProvenance, EffectProviderSpecialization,
 };
-use common::indexmap::IndexMap;
+use common::{diagnostics::Severity, indexmap::IndexMap};
 use cranelift_entity::{PrimaryMap, SecondaryMap, entity_impl, packed_option::PackedOption};
 use ena::unify::InPlace;
 pub use env::{
@@ -71,7 +70,7 @@ pub(super) use expr::TraitOps;
 use num_traits::ToPrimitive;
 pub use owner::BodyOwner;
 pub use owner::EffectParamOwner;
-use std::{iter, sync::Arc};
+use std::{collections::BTreeMap, iter, sync::Arc};
 pub use stmt::{ForLoopCall, ForLoopPlan, ForLoopStep};
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -118,10 +117,10 @@ use crate::analysis::semantic::SemanticCodeRegionRef;
 use crate::analysis::semantic::{
     BinaryOp, BlockedInfo, ConstDependency, ConstUsePolicy, CtfeConfig, CtfeError,
     EffectProviderSubst, EvalFailure, EvalOutcome, GenericSubst, ImplEnv, Overflow,
-    RuntimeSizeError, SemConstId, SemConstScalar, SemConstValue, SemOrigin, SemanticInstance,
-    SemanticInstanceKey, UnaryOp, const_computation_for_instance, describe_const_computation,
-    eval_body_owner_const, eval_const_instance, reify_runtime_const_for_ty,
-    runtime_size_bytes_with_source,
+    RuntimeSizeError, SemConstId, SemConstScalar, SemConstValue, SemOrigin, SemanticDiagnosticId,
+    SemanticInstance, SemanticInstanceKey, UnaryOp, const_computation_for_instance,
+    describe_const_computation, eval_body_owner_const, eval_const_instance,
+    reify_runtime_const_for_ty, runtime_size_bytes_with_source,
 };
 use crate::analysis::ty::ty_def::{ClosureDef, ClosureTy, TyBase, TyData};
 use crate::analysis::ty::{
@@ -142,10 +141,11 @@ use crate::analysis::ty::{
     },
 };
 use crate::analysis::{
-    HirAnalysisDb,
+    HirAnalysisDb, Spanned,
     name_resolution::{
         ExpectedPathKind, PathRes, PathResError, PathResErrorKind, diagnostics::PathResDiag,
-        resolve_path, resolve_path_with_observer_and_minter,
+        method_selection::MethodSelectionError, resolve_path,
+        resolve_path_with_observer_and_minter,
     },
     ty::{
         ty_def::{TyFlags, inference_keys},
@@ -221,14 +221,24 @@ pub fn check_const_body<'db>(
     (diags, body)
 }
 
-/// A const is an owned value, copied at each use, so its type is neither a
-/// `#[view]` type, whose values are made only in its own module, nor a
-/// state-only one.
+/// A const is an owned value, copied at each use, so its type must have kind
+/// `*` and be neither a `#[view]` type, whose values are made only in its own
+/// module, nor a state-only one.
 pub(crate) fn const_type_diag<'db>(
     db: &'db dyn HirAnalysisDb,
     span: DynLazySpan<'db>,
     ty: TyId<'db>,
 ) -> Option<TyDiagCollection<'db>> {
+    if !ty.is_star_kind(db) {
+        if ty.is_const_ty(db) {
+            // An invalid const type has already been reported where it was written.
+            if ty.has_invalid(db) {
+                return None;
+            }
+            return Some(TyLowerDiag::NormalTypeExpected { span, given: ty }.into());
+        }
+        return Some(TyLowerDiag::ExpectedStarKind(span).into());
+    }
     if let Some(view) = ty.is_view(db).then_some(ty).or_else(|| ty.view_part(db)) {
         return Some(
             TyLowerDiag::ViewTypeMode {
@@ -374,10 +384,11 @@ pub fn check_trait_const_default_bodies<'db>(
         if flags.contains(TyFlags::HAS_PARAM) {
             // A declared type mentioning `Self` or generic params (`const C:
             // T = 1`) types the default per instantiation: impl overrides are
-            // checked with the impl's bindings, and the value is retyped at
-            // use sites. Mismatches against the rigid param are expected
-            // here; instantiation-independent errors (unresolved names, bad
-            // calls, ...) still must surface.
+            // checked with the impl's bindings, and an inherited default that
+            // fails here is inferred at the type its selection gives
+            // (`selected_assoc_const_body_template`). Mismatches against the
+            // rigid param are expected here; instantiation-independent errors
+            // (unresolved names, bad calls, ...) still must surface.
             diags.extend(
                 body_diags
                     .iter()
@@ -540,7 +551,7 @@ pub(super) fn unevaluated_const_bodies<'db>(
 
 /// Whether a default-body diagnostic could be an artifact of checking
 /// against a rigid generic param instead of a per-instantiation type.
-fn diag_depends_on_param_instantiation<'db>(
+pub(crate) fn diag_depends_on_param_instantiation<'db>(
     db: &'db dyn HirAnalysisDb,
     diag: &FuncBodyDiag<'db>,
 ) -> bool {
@@ -775,24 +786,46 @@ pub(crate) fn invalid_effect_key_diags<'db>(
     let written = match key.data(db) {
         TypeKind::Path(Partial::Present(path)) => {
             let path_span = span.clone().into_path_type().path();
-            let arg_diags = || path_arg_diags(db, *path, path_span.clone(), scope, assumptions);
+            let arg_diags = || {
+                path_arg_diags(
+                    db,
+                    *path,
+                    path_span.clone(),
+                    scope,
+                    assumptions,
+                    &LoweringContext::new(),
+                )
+            };
             match resolve_path(db, *path, scope, assumptions, false) {
                 Ok(PathRes::Ty(_) | PathRes::TyAlias(..)) => {
                     collect_hir_ty_diags(db, scope, key, span, assumptions)
                 }
                 Ok(PathRes::Trait(_)) => arg_diags(),
                 // A fault in the reference's own arguments, such as a const
-                // argument failing evaluation, is reported where it is written.
+                // argument failing evaluation or an ill-kinded associated-type
+                // binding, is reported where it is written.
                 Err(err)
                     if !matches!(
                         err.kind,
                         PathResErrorKind::NotFound { .. }
                             | PathResErrorKind::TraitGenericArgType { .. }
+                            | PathResErrorKind::AssocArgKindMismatch { .. }
                     ) =>
                 {
-                    err.into_diag(db, *path, path_span, ExpectedPathKind::Trait)
+                    let check_args = matches!(
+                        err.kind,
+                        PathResErrorKind::ArgKindMisMatch { .. }
+                            | PathResErrorKind::ArgNumMismatch { .. }
+                            | PathResErrorKind::ArgTypeMismatch { .. }
+                    );
+                    let mut diags: Vec<_> = err
+                        .into_diag(db, *path, path_span.clone(), ExpectedPathKind::Trait)
                         .into_iter()
-                        .collect()
+                        .collect();
+                    if check_args {
+                        diags.extend(arg_diags());
+                    }
+                    diags
                 }
                 Err(_) => arg_diags(),
                 Ok(_) => Vec::new(),
@@ -833,18 +866,97 @@ pub(crate) fn effect_key_wf_diag<'db>(
             return None;
         }
     };
-    let WellFormedness::IllFormed { goal, subgoal } = wf else {
-        return None;
-    };
-    Some(FuncBodyDiag::Ty(
-        TraitConstraintDiag::TraitBoundNotSat {
-            span: owner.effect_param_ty_span(db, idx).into(),
-            primary_goal: goal,
-            unsat_subgoal: subgoal,
-            required_by: None,
+    wf.diag(owner.effect_param_ty_span(db, idx).into(), true)
+        .map(FuncBodyDiag::Ty)
+}
+
+fn check_effect_key_at<'db>(
+    db: &'db dyn HirAnalysisDb,
+    owner: EffectParamOwner<'db>,
+    idx: usize,
+    key_ty: HirTyId<'db>,
+    scope: ScopeId<'db>,
+    assumptions: PredicateListId<'db>,
+    solve_cx: TraitSolveCx<'db>,
+) -> Vec<FuncBodyDiag<'db>> {
+    let key = resolve_effect_key(db, key_ty, scope, assumptions);
+    if matches!(key, ResolvedEffectKey::Invalid | ResolvedEffectKey::Other) {
+        invalid_effect_key_diags(db, owner, idx, key_ty, scope, assumptions)
+    } else if let Some(diag) = effect_key_wf_diag(db, owner, idx, &key, solve_cx) {
+        vec![diag]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Validates every effect key written in an `impl Trait` block's `uses E = (...)`
+/// rows at the row declaration's own spans.
+pub(crate) fn check_impl_trait_row_effect_keys<'db>(
+    db: &'db dyn HirAnalysisDb,
+    impl_trait: ImplTrait<'db>,
+) -> Vec<FuncBodyDiag<'db>> {
+    if lower_impl_trait(db, impl_trait).is_none() {
+        return Vec::new();
+    }
+    let scope = impl_trait.scope();
+    let assumptions = crate::semantic::param_env(db, impl_trait.into());
+    let solve_cx = TraitSolveCx::new(db, scope).with_assumptions(assumptions);
+    let mut diags = Vec::new();
+    for (row_idx, row) in impl_trait.rows(db).iter().enumerate() {
+        let Some(effects) = row.effects else {
+            continue;
+        };
+        let owner = EffectParamOwner::ImplTraitRow {
+            impl_trait,
+            row_idx: row_idx as u32,
+        };
+        for (idx, effect) in effects.data(db).iter().enumerate() {
+            if let Some(key_ty) = effect.key_ty.to_opt() {
+                diags.extend(check_effect_key_at(
+                    db,
+                    owner,
+                    idx,
+                    key_ty,
+                    scope,
+                    assumptions,
+                    solve_cx,
+                ));
+            }
         }
-        .into(),
-    ))
+    }
+    diags
+}
+
+/// Validates every written effect key on a function without a body (a bodyless
+/// trait method or `extern` function).
+fn check_bodyless_func_effect_keys<'db>(
+    db: &'db dyn HirAnalysisDb,
+    func: Func<'db>,
+    mode: Option<BorrowKind>,
+) -> Vec<FuncBodyDiag<'db>> {
+    let scope = func.scope();
+    let assumptions = crate::semantic::func_body_assumptions(db, func)
+        .at_mode(db, mode)
+        .extend_all_bounds(db);
+    let solve_cx = TraitSolveCx::new(db, scope).with_assumptions(assumptions);
+    let mut diags = Vec::new();
+    for (idx, effect) in func.effects(db).data(db).iter().enumerate() {
+        if func.effect_from_row(db, idx) {
+            continue;
+        }
+        if let Some(key_ty) = effect.key_ty.to_opt() {
+            diags.extend(check_effect_key_at(
+                db,
+                EffectParamOwner::Func(func),
+                idx,
+                key_ty,
+                scope,
+                assumptions,
+                solve_cx,
+            ));
+        }
+    }
+    diags
 }
 
 #[salsa::tracked]
@@ -923,7 +1035,7 @@ fn diags_allow_evaluation<'db>(db: &'db dyn HirAnalysisDb, diags: &[FuncBodyDiag
             diag,
             FuncBodyDiag::Body(BodyDiag::TypeAnnotationNeeded { ty, .. })
                 if ty.is_integral_var(db)
-        ) || matches!(diag, FuncBodyDiag::Body(BodyDiag::MutAccessCopied { .. }))
+        ) || diag.severity() == Severity::Warning
     })
 }
 
@@ -1067,17 +1179,17 @@ fn infer_body_query<'db>(
         return (Vec::new(), body);
     }
     let Ok(mut checker) = TyChecker::new(db, owner) else {
-        return (
-            Vec::new(),
-            match owner {
-                BodyOwner::Func(func, mode) => typed_body_for_bodyless_func(db, func, mode),
-                BodyOwner::Const(_)
-                | BodyOwner::AnonConstBody { .. }
-                | BodyOwner::ContractInit { .. }
-                | BodyOwner::ContractRecvArm { .. }
-                | BodyOwner::Closure { .. } => TypedBody::empty(db),
-            },
-        );
+        return match owner {
+            BodyOwner::Func(func, mode) => (
+                check_bodyless_func_effect_keys(db, func, mode),
+                typed_body_for_bodyless_func(db, func, mode),
+            ),
+            BodyOwner::Const(_)
+            | BodyOwner::AnonConstBody { .. }
+            | BodyOwner::ContractInit { .. }
+            | BodyOwner::ContractRecvArm { .. }
+            | BodyOwner::Closure { .. } => (Vec::new(), TypedBody::empty(db)),
+        };
     };
 
     checker.run();
@@ -1215,7 +1327,7 @@ fn const_body_ctfe_diags_with_context<'db>(
     policy: ConstUsePolicy,
     context: Option<ConstDiagContext>,
 ) -> Vec<FuncBodyDiag<'db>> {
-    if expected.has_invalid(db) {
+    if expected.has_invalid(db) || !expected.is_star_kind(db) {
         return Vec::new();
     }
     let owner = BodyOwner::AnonConstBody { body, expected };
@@ -1340,7 +1452,7 @@ fn const_body_ctfe_diags_with_context<'db>(
                 || "failed an assertion".to_string(),
                 |message| format!("failed an assertion: {message}"),
             ),
-            InvalidCause::ConstEvalPanicked { code, .. } => format!("panicked with code {code:#x}"),
+            InvalidCause::ConstEvalAborted { abort, .. } => abort.reason(db),
             InvalidCause::ConstEvalDivisionByZero { .. } => "divided by zero".into(),
             InvalidCause::ConstEvalOutOfBounds { .. } => "indexed out of bounds".into(),
             InvalidCause::ConstEvalInvalidOperation { message, .. } => message.clone(),
@@ -1483,7 +1595,7 @@ fn typed_body_for_bodyless_func<'db>(
         covered_providers: FxHashSet::default(),
         const_refs: SecondaryMap::new(),
         value_path_refs: SecondaryMap::new(),
-        semantic_expr_lowering: SecondaryMap::new(),
+        semantic_expr_lowering: BTreeMap::new(),
         record_init_lowering: SecondaryMap::new(),
         closure_infos: SecondaryMap::new(),
         resolved_field_index: SecondaryMap::new(),
@@ -1552,6 +1664,10 @@ pub struct TyChecker<'db> {
     /// Set once deferred work is resolved for the last time, after which type
     /// equalities are decided rather than retained.
     final_pass: bool,
+    /// The open string literals checked so far, with where each is written.
+    string_literal_spans: Vec<(TyId<'db>, DynLazySpan<'db>)>,
+    /// The calls on an open string literal that wait for its type.
+    deferred_literal_calls: Vec<expr::DeferredLiteralCall<'db>>,
     /// What the arithmetic operators written in the body do on overflow, by
     /// its arithmetic mode. They wrap in unchecked code.
     overflow: Overflow,
@@ -1779,26 +1895,34 @@ impl<'db> TyChecker<'db> {
             let Some(key_ty) = effect.key_ty.to_opt() else {
                 continue;
             };
+            // An effect spliced from an `impl` row is validated at the row
+            // declaration (`check_impl_trait_row_effect_keys`).
+            let from_row = func.effect_from_row(self.db, idx);
 
             let key = resolve_effect_key(self.db, key_ty, func.scope(), self.env.assumptions());
             if matches!(key, ResolvedEffectKey::Invalid | ResolvedEffectKey::Other) {
-                for diag in invalid_effect_key_diags(
+                if !from_row {
+                    for diag in invalid_effect_key_diags(
+                        self.db,
+                        EffectParamOwner::Func(func),
+                        idx,
+                        key_ty,
+                        func.scope(),
+                        self.env.assumptions(),
+                    ) {
+                        self.push_diag(diag);
+                    }
+                }
+            } else if !from_row
+                && let Some(diag) = effect_key_wf_diag(
                     self.db,
                     EffectParamOwner::Func(func),
                     idx,
-                    key_ty,
-                    func.scope(),
-                    self.env.assumptions(),
-                ) {
-                    self.push_diag(diag);
-                }
-            } else if let Some(diag) = effect_key_wf_diag(
-                self.db,
-                EffectParamOwner::Func(func),
-                idx,
-                &key,
-                TraitSolveCx::new(self.db, func.scope()).with_assumptions(self.env.assumptions()),
-            ) {
+                    &key,
+                    TraitSolveCx::new(self.db, func.scope())
+                        .with_assumptions(self.env.assumptions()),
+                )
+            {
                 self.push_diag(diag);
             } else if let Some(root_ty) = root_ty {
                 // The root provides a trait it implements, and a type key
@@ -2659,6 +2783,23 @@ impl<'db> TyChecker<'db> {
                             method_name: pending.method_name,
                             traits: viable.into_iter().map(|candidate| candidate.inst).collect(),
                         });
+                    } else if viable.is_empty()
+                        && !self
+                            .diags
+                            .iter()
+                            .any(|diag| diag.severity() == Severity::Error)
+                        && self.env.callable_expr(pending.expr).is_none()
+                    {
+                        // No candidate fits and no callee was registered: report it,
+                        // as a body without an error is lowered, and its call has no
+                        // plan.
+                        let diag = expr::body_diag_from_method_selection_err(
+                            db,
+                            MethodSelectionError::NotFound,
+                            Spanned::new(recv_ty, parts.0.span(body).into()),
+                            Spanned::new(pending.method_name, pending.span.clone()),
+                        );
+                        self.push_diag(diag);
                     }
                 }
                 env::DeferredTask::Negation(pending) => {
@@ -2695,7 +2836,11 @@ impl<'db> TyChecker<'db> {
                 if fallback || closure.is_some() {
                     break;
                 }
-                fallback = true;
+                // A literal that only `DynString` satisfies the bounds of is
+                // that type before any literal takes its default.
+                if !self.settle_literals_by_bounds() {
+                    fallback = true;
+                }
             }
             progressed = false;
             let tasks = self.env.take_deferred_tasks();
@@ -2825,24 +2970,16 @@ impl<'db> TyChecker<'db> {
         candidate: env::PendingMethodCandidate<'db>,
         recv_ty: TyId<'db>,
         expr_ty: TyId<'db>,
-        (receiver, generic_args, call_args): PendingCallParts<'db>,
+        parts @ (receiver, ..): PendingCallParts<'db>,
     ) {
         let db = self.db;
         let body = self.env.body();
-        let scope = self.env.scope();
-        let assumptions = self.env.assumptions();
         let call_span = pending.expr.span(body);
         let inst = candidate.inst;
 
-        let receiver_prop = self
-            .env
-            .typed_expr(receiver)
-            .unwrap_or_else(|| ExprProp::invalid(db));
-
         let func_ty = self.instantiate_trait_method_to_term(candidate.method, recv_ty, inst);
 
-        let mut callable = match Callable::new(db, func_ty, receiver.span(body).into(), Some(inst))
-        {
+        let callable = match Callable::new(db, func_ty, receiver.span(body).into(), Some(inst)) {
             Ok(callable) => callable,
             Err(diag) => {
                 self.push_diag(diag);
@@ -2854,12 +2991,48 @@ impl<'db> TyChecker<'db> {
             self.env.register_trait_obligation(env::TraitObligation {
                 goal: inst,
                 origin: env::TraitObligationOrigin::GenericConfirmation,
-                span: call_span.clone().into(),
+                span: call_span.into(),
             });
         }
 
+        self.finish_pending_call(
+            pending.expr,
+            pending.span.clone(),
+            pending.method_name,
+            callable,
+            recv_ty,
+            expr_ty,
+            parts,
+        );
+    }
+
+    /// Completes the deferred call `expr`, typed `expr_ty`, once its method
+    /// is chosen: checks the arguments, which are already typed, against
+    /// `callable`, and registers the call.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn finish_pending_call(
+        &mut self,
+        expr: ExprId,
+        span: DynLazySpan<'db>,
+        method_name: IdentId<'db>,
+        mut callable: Callable<'db>,
+        recv_ty: TyId<'db>,
+        expr_ty: TyId<'db>,
+        (receiver, generic_args, call_args): PendingCallParts<'db>,
+    ) {
+        let db = self.db;
+        let body = self.env.body();
+        let scope = self.env.scope();
+        let assumptions = self.env.assumptions();
+        let call_span = expr.span(body);
+
+        let receiver_prop = self
+            .env
+            .typed_expr(receiver)
+            .unwrap_or_else(|| ExprProp::invalid(db));
+
         // A value call `f(..)` has no explicit generic arguments of its own.
-        let args_span = if self.env.is_value_call(pending.expr) {
+        let args_span = if self.env.is_value_call(expr) {
             call_span.into_call_expr().args()
         } else {
             let call_span = call_span.into_method_call_expr();
@@ -2877,43 +3050,160 @@ impl<'db> TyChecker<'db> {
             true,
         );
 
-        callable.process_constraints(self, pending.expr, pending.span.clone());
+        callable.process_constraints(self, expr, span);
 
         let ret_ty = self.normalize_ty(callable.ret_ty(db));
         match self.table.unify(expr_ty, ret_ty) {
             Ok(()) => {}
             Err(UnificationError::TypeMismatch) => {
                 self.push_diag(BodyDiag::TypeMismatch {
-                    span: pending.expr.span(body).into(),
+                    span: expr.span(body).into(),
                     expected: expr_ty,
                     given: ret_ty,
                 });
                 return;
             }
             Err(UnificationError::OccursCheckFailed) => {
-                let span = pending.expr.span(body).into();
+                let span = expr.span(body).into();
                 self.push_diag(BodyDiag::InfiniteOccurrence(span));
                 return;
             }
         }
 
-        self.check_callable_effects(pending.expr, &mut callable);
+        self.check_callable_effects(expr, &mut callable);
 
-        if let Some(kind) = self.code_region_method_kind(recv_ty, pending.method_name)
+        if let Some(kind) = self.code_region_method_kind(recv_ty, method_name)
             && call_args.len() == 1
             && self.env.typed_expr(call_args[0].expr).is_some_and(|prop| {
                 ty_may_be_code_region_token(db, normalize_ty(db, prop.ty, scope, assumptions))
             })
         {
-            self.env.register_code_region_intrinsic(
-                pending.expr,
-                callable,
-                call_args[0].expr,
-                kind,
-            );
+            self.env
+                .register_code_region_intrinsic(expr, callable, call_args[0].expr, kind);
         } else {
-            self.env.register_semantic_call(pending.expr, callable);
+            self.env.register_semantic_call(expr, callable);
         }
+    }
+
+    /// Binds to `DynString` each open string literal that a pending trait
+    /// bound or retained type equality rules out as an inline `String` and
+    /// none rules out as a `DynString`, before any literal takes its default.
+    /// Each literal is judged against the same state and the bindings follow,
+    /// so the result does not depend on the order the tasks were registered
+    /// in. Returns whether any literal was bound.
+    fn settle_literals_by_bounds(&mut self) -> bool {
+        let db = self.db;
+        let goals: Vec<_> = self
+            .env
+            .pending_obligation_goals()
+            .into_iter()
+            .map(|goal| self.normalize_trait_goal(goal))
+            .filter(|goal| !collect_flags(db, *goal).contains(TyFlags::HAS_INVALID))
+            .collect();
+        let mut equalities = Vec::new();
+        for mut equality in self.env.pending_type_equalities() {
+            equality.actual = self.normalize_ty(equality.actual);
+            equality.expected = self.normalize_ty(equality.expected);
+            equalities.push(equality);
+        }
+        let mut literals = BTreeMap::new();
+        let mut collect = |this: &mut Self, keys: Vec<InferenceKey<'db>>| {
+            for key in keys {
+                if let Some(TyVarSort::String {
+                    min_len,
+                    fallback: StringFallback::Fixed,
+                }) = this.table.unbound_sort(key)
+                {
+                    literals.insert(key, min_len);
+                }
+            }
+        };
+        for goal in &goals {
+            collect(self, inference_keys(db, goal).into_iter().collect());
+        }
+        for equality in &equalities {
+            let keys = inference_keys(db, &equality.actual)
+                .into_iter()
+                .chain(inference_keys(db, &equality.expected))
+                .collect();
+            collect(self, keys);
+        }
+        let Some(dyn_ty) = self.dyn_string_ty() else {
+            return false;
+        };
+        let mut dyn_literals = Vec::new();
+        for (key, min_len) in literals {
+            let sort = TyVarSort::String {
+                min_len,
+                fallback: StringFallback::Fixed,
+            };
+            let literal = TyId::ty_var(db, sort, Kind::Star, key);
+            let goals_of: Vec<_> = goals
+                .iter()
+                .copied()
+                .filter(|goal| inference_keys(db, goal).contains(&key))
+                .collect();
+            let equalities_of: Vec<_> = equalities
+                .iter()
+                .filter(|equality| {
+                    inference_keys(db, &equality.actual).contains(&key)
+                        || inference_keys(db, &equality.expected).contains(&key)
+                })
+                .cloned()
+                .collect();
+            let inline_ty = TyId::string_with_len(db, min_len);
+            if self.constraints_unsatisfiable_with(literal, inline_ty, &goals_of, &equalities_of)
+                == Some(true)
+                && self.constraints_unsatisfiable_with(literal, dyn_ty, &goals_of, &equalities_of)
+                    == Some(false)
+            {
+                dyn_literals.push(literal);
+            }
+        }
+        for &literal in &dyn_literals {
+            let _ = self.table.unify(literal, dyn_ty);
+        }
+        !dyn_literals.is_empty()
+    }
+
+    /// Whether some of `goals` is unsatisfiable, or some of `equalities`
+    /// cannot hold, when `literal` is `ty`; or `None` if `literal` cannot be
+    /// `ty`. An equality that still waits on inference, such as a projection
+    /// of another open literal, is not decided.
+    fn constraints_unsatisfiable_with(
+        &mut self,
+        literal: TyId<'db>,
+        ty: TyId<'db>,
+        goals: &[TraitInstId<'db>],
+        equalities: &[env::TypeEquality<'db>],
+    ) -> Option<bool> {
+        let db = self.db;
+        let solve_cx =
+            TraitSolveCx::new(db, self.env.scope()).with_assumptions(self.env.assumptions());
+        let snapshot = self.snapshot_state();
+        let unsatisfiable = self.table.unify(literal, ty).ok().map(|()| {
+            let goal_unsat = goals.iter().any(|&goal| {
+                let goal = self.normalize_trait_goal(goal);
+                let query = CanonicalGoalQuery::new(db, goal, self.env.assumptions());
+                matches!(
+                    is_goal_query_satisfiable(db, solve_cx, &query),
+                    GoalSatisfiability::UnSat(_)
+                )
+            });
+            goal_unsat
+                || equalities.iter().any(|equality| {
+                    let inner = self.snapshot_state();
+                    let actual = self.normalize_ty(equality.actual);
+                    let expected = self.normalize_ty(equality.expected);
+                    let violated = !depends_on_type_inference(db, actual)
+                        && !depends_on_type_inference(db, expected)
+                        && self.table.unify(actual, expected).is_err();
+                    self.rollback_state(inner);
+                    violated
+                })
+        });
+        self.rollback_state(snapshot);
+        unsatisfiable
     }
 
     /// Whether each open string literal among `operands`, as unified so far,
@@ -2968,6 +3258,20 @@ impl<'db> TyChecker<'db> {
             let inst_self = self.table.instantiate_to_term(inst.self_ty(db));
             if self.table.unify(inst_self, recv_ty).is_err() {
                 return rejection(inst_self, recv_ty);
+            }
+            // A candidate whose `Self` is an open literal fits the type the literal
+            // takes only if that type implements its trait. While the literal is
+            // open, nothing is ruled out here.
+            if candidate.literal_self {
+                let goal = self.normalize_trait_goal(inst);
+                let solve_cx = TraitSolveCx::new(db, scope).with_assumptions(assumptions);
+                let query = CanonicalGoalQuery::new(db, goal, assumptions);
+                if matches!(
+                    is_goal_query_satisfiable(db, solve_cx, &query),
+                    GoalSatisfiability::UnSat(_)
+                ) {
+                    return Viability::Incompatible;
+                }
             }
 
             let Ok(func_ty) =
@@ -3100,6 +3404,8 @@ impl<'db> TyChecker<'db> {
             split_reads: Vec::new(),
             diags: Vec::new(),
             final_pass: false,
+            string_literal_spans: Vec::new(),
+            deferred_literal_calls: Vec::new(),
             overflow: env.owner().scope().arithmetic_mode(db).into(),
             env,
         }
@@ -3252,9 +3558,12 @@ impl<'db> TyChecker<'db> {
         }
 
         // A literal whose context leaves its type open is an inline
-        // `String<len>` while it fits in one word, else a `DynString`.
+        // `String<len>` while an inline string holds it faithfully: it fits in
+        // one word and does not begin with a zero byte, which the inline
+        // string's length drops. Otherwise it is a `DynString`.
         let len_bytes = string_id.len_bytes(self.db);
-        let fallback = if len_bytes > MAX_INLINE_STRING_BYTES {
+        let begins_with_zero_byte = string_id.data(self.db).as_bytes().first() == Some(&0);
+        let fallback = if len_bytes > MAX_INLINE_STRING_BYTES || begins_with_zero_byte {
             StringFallback::Dynamic
         } else {
             StringFallback::Fixed
@@ -3342,6 +3651,17 @@ impl<'db> TyChecker<'db> {
 
         if star_kind_required && ty.is_star_kind(self.db) {
             ty
+        } else if ty.is_const_ty(self.db) {
+            if ty.has_invalid(self.db) {
+                return TyId::invalid(self.db, InvalidCause::Other);
+            }
+            let diag: TyDiagCollection = TyLowerDiag::NormalTypeExpected {
+                span: span.into(),
+                given: ty,
+            }
+            .into();
+            self.push_diag(diag);
+            TyId::invalid(self.db, InvalidCause::Other)
         } else {
             let diag: TyDiagCollection = TyLowerDiag::ExpectedStarKind(span.into()).into();
             self.push_diag(diag);
@@ -3357,20 +3677,6 @@ impl<'db> TyChecker<'db> {
 
     fn fresh_tys_n(&mut self, n: usize) -> Vec<TyId<'db>> {
         (0..n).map(|_| self.fresh_ty()).collect()
-    }
-
-    /// Types to look a receiver's methods up on: the receiver's type, and the
-    /// runtime text type for a string literal.
-    fn receiver_candidates(&self, ty: TyId<'db>) -> Vec<TyId<'db>> {
-        let mut candidates = vec![ty];
-        if let TyData::TyVar(var) = ty.base_ty(self.db).data(self.db)
-            && matches!(var.sort, TyVarSort::String { .. })
-            && let Some(text_ty) =
-                resolve_lib_type_path(self.db, self.env.scope(), "core::abi::DynString")
-        {
-            candidates.push(text_ty);
-        }
-        candidates
     }
 
     fn pattern_binds_any(&self, pat: PatId) -> bool {
@@ -4469,7 +4775,8 @@ impl<'db> ConstRef<'db> {
             return None;
         };
         let resolved = instantiated_selection(db, evidence, use_.solve_cx(db), use_.inst())?;
-        let (body, ty, subst) = selected_assoc_const_body_template(db, resolved, use_.name())?;
+        let (body, ty, subst) =
+            selected_assoc_const_body_template(db, use_.solve_cx(db), resolved, use_.name())?;
         let default = use_
             .inst()
             .def(db)
@@ -4689,7 +4996,7 @@ mod typed_body_tables {
         pub(super) covered_providers: FxHashSet<ExprId>,
         pub(super) const_refs: SecondaryMap<ExprId, Option<ConstRef<'db>>>,
         pub(super) value_path_refs: SecondaryMap<ExprId, Option<ValuePathRef<'db>>>,
-        pub(super) semantic_expr_lowering: SecondaryMap<ExprId, Option<SemanticExprLowering<'db>>>,
+        pub(super) semantic_expr_lowering: BTreeMap<ExprId, SemanticExprLowering<'db>>,
         pub(super) record_init_lowering: SecondaryMap<ExprId, Option<RecordInitLowering<'db>>>,
         pub(super) closure_infos: SecondaryMap<ExprId, Option<ClosureInfo<'db>>>,
         pub(super) resolved_field_index: SecondaryMap<ExprId, Option<u16>>,
@@ -4885,7 +5192,7 @@ pub enum SemanticExprLowering<'db> {
     },
     /// `op` on a sum shape receiver. `method` is the core method the call
     /// names; `panic` the core function `unwrap` calls on the empty variant,
-    /// `panic` or `panic_with_value` of a `Result`'s error.
+    /// `panic` or `panic_unwrap_err` of a `Result`'s error.
     SumShape {
         op: SumShapeOp,
         method: Callable<'db>,
@@ -5087,7 +5394,7 @@ impl<'db> TypedBody<'db> {
         for value_path in self.tables.value_path_refs.values().flatten() {
             value_path.visit_with(visitor);
         }
-        for lowering in self.tables.semantic_expr_lowering.values().flatten() {
+        for lowering in self.tables.semantic_expr_lowering.values() {
             lowering.visit_with(visitor);
         }
         for lowering in self.tables.record_init_lowering.values().flatten() {
@@ -5156,7 +5463,6 @@ impl<'db> TyFoldable<'db> for TypedBody<'db> {
             .for_each(|path| *path = (*path).fold_with(db, folder));
         this.semantic_expr_lowering
             .values_mut()
-            .flatten()
             .for_each(|lowering| *lowering = lowering.clone().fold_with(db, folder));
         this.record_init_lowering
             .values_mut()
@@ -5217,6 +5523,12 @@ impl<'db> TypedBody<'db> {
         Arc::make_mut(&mut self.tables)
     }
 
+    /// Whether `self` and `other` share one allocation of their tables.
+    #[cfg(test)]
+    pub(crate) fn shares_tables(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.tables, &other.tables)
+    }
+
     /// Replaces the assumptions the body's evidence names with `bound`'s
     /// proofs of them: an instance's own.
     pub(crate) fn bind_evidence(&mut self, db: &'db dyn HirAnalysisDb, bound: EvidenceList<'db>) {
@@ -5227,7 +5539,6 @@ impl<'db> TypedBody<'db> {
         for callable in tables
             .semantic_expr_lowering
             .values_mut()
-            .flatten()
             .flat_map(SemanticExprLowering::callables_mut)
         {
             callable.bind_evidence(db, bound);
@@ -5618,7 +5929,7 @@ impl<'db> TypedBody<'db> {
     }
 
     pub fn semantic_expr_lowering(&self, expr: ExprId) -> Option<&SemanticExprLowering<'db>> {
-        self.tables.semantic_expr_lowering[expr].as_ref()
+        self.tables.semantic_expr_lowering.get(&expr)
     }
 
     pub fn record_init_lowering(&self, expr: ExprId) -> Option<RecordInitLowering<'db>> {
@@ -5736,20 +6047,29 @@ impl<'db> TypedBody<'db> {
         db: &'db dyn HirAnalysisDb,
         mut normalize: impl FnMut(Shape<'db>) -> Shape<'db>,
     ) -> Self {
+        // An opaque part is one input, a value of the shape at its mode.
+        let known: Vec<_> = self
+            .tables
+            .param_products
+            .iter()
+            .map(|(_, _, product)| {
+                product
+                    .leaves(db)
+                    .iter()
+                    .any(|(access, ty)| access.is_none() && ty.as_shape_value(db).is_some())
+                    .then(|| normalize(product.clone()))
+                    .filter(|known| known != product)
+            })
+            .collect();
+        // The tables stay shared unless a shape changes.
+        if known.iter().all(Option::is_none) {
+            return self;
+        }
         let tables = self.tables_mut();
-        for (site, idx, product) in &mut tables.param_products {
-            // An opaque part is one input, a value of the shape at its mode.
-            let has_opaque = product
-                .leaves(db)
-                .iter()
-                .any(|(access, ty)| access.is_none() && ty.as_shape_value(db).is_some());
-            if !has_opaque {
+        for ((site, idx, product), known) in tables.param_products.iter_mut().zip(known) {
+            let Some(known) = known else {
                 continue;
-            }
-            let known = normalize(product.clone());
-            if known == *product {
-                continue;
-            }
+            };
             let part_of = |input: &LocalBinding<'db>| {
                 matches!(*input, LocalBinding::ParamPart { site: part_site, idx: part_idx, .. }
                     if part_site == *site && part_idx == *idx)
@@ -7196,7 +7516,7 @@ impl<'db> TypedBody<'db> {
             covered_providers: FxHashSet::default(),
             const_refs: SecondaryMap::new(),
             value_path_refs: SecondaryMap::new(),
-            semantic_expr_lowering: SecondaryMap::new(),
+            semantic_expr_lowering: BTreeMap::new(),
             record_init_lowering: SecondaryMap::new(),
             closure_infos: SecondaryMap::new(),
             resolved_field_index: SecondaryMap::new(),
@@ -7744,9 +8064,13 @@ impl<'db> TyCheckerFinalizer<'db> {
                 .exprs(checker.db)
                 .iter()
                 .filter_map(|(_expr, expr_data)| match expr_data {
-                    Partial::Present(Expr::Cast(operand, _) | Expr::Un(operand, UnOp::Minus)) => {
-                        Some(*operand)
+                    Partial::Present(Expr::Cast(operand, _)) => {
+                        match operand.data(checker.db, body_id) {
+                            Partial::Present(Expr::Un(inner, UnOp::Plus)) => Some(*inner),
+                            _ => Some(*operand),
+                        }
                     }
+                    Partial::Present(Expr::Un(operand, UnOp::Minus)) => Some(*operand),
                     _ => None,
                 })
                 .collect()
@@ -7795,16 +8119,8 @@ impl<'db> TyCheckerFinalizer<'db> {
                 .find(|ty| ty.has_var(db))
             {
                 self.check_unknown(unknown, site, false);
-            } else if let WellFormedness::IllFormed { goal, subgoal } =
-                check_goals_wf(db, solve_cx, &[goal])
-            {
-                let diag = TraitConstraintDiag::TraitBoundNotSat {
-                    span: site,
-                    primary_goal: goal,
-                    unsat_subgoal: subgoal,
-                    required_by: None,
-                };
-                self.diags.push(TyDiagCollection::from(diag).into());
+            } else if let Some(diag) = check_goals_wf(db, solve_cx, &[goal]).diag(site, true) {
+                self.diags.push(diag.into());
             }
         }
     }
@@ -8121,7 +8437,7 @@ fn target() -> u256 {
             })
             .expect("target call");
         assert!(incomplete.semantic_expr_lowering(call).is_some());
-        incomplete.tables_mut().semantic_expr_lowering[call] = None;
+        incomplete.tables_mut().semantic_expr_lowering.remove(&call);
 
         assert_eq!(
             incomplete.smir_lowering_readiness(&db),

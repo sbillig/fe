@@ -13,7 +13,7 @@ pub use origin::{
     RuntimeTerminatorOrigin, RuntimeTerminatorSite,
 };
 pub use runtime::lower::{
-    body::{panic_payload_revert_key, runtime_needs_drop},
+    body::runtime_needs_drop,
     halts::lane_halt_points,
     type_info::stored_class_in_instance,
 };
@@ -30,15 +30,15 @@ pub use runtime::{
     RuntimeMemoryFacts, RuntimeMemoryLayout, RuntimeMemoryLayoutError, RuntimeMemoryOffsets,
     RuntimeObject, RuntimePackage, RuntimeParam, RuntimePlace, RuntimeProgramView,
     RuntimeReturnPlan, RuntimeSection, RuntimeSectionName, RuntimeSectionRef, RuntimeSyntheticSpec,
-    ScalarClass, ScalarRepr, ScalarRole, StructLayout, TestFunc, VariantId, WASM_ALLOCATOR_EXPORTS,
-    WASM_MEMORY_EXPORT, WasmExport, WasmExportPackage, WasmParamShape, WasmResultShape,
-    build_ingot_module_runtime_package, build_native_package, build_native_test_runtime_package,
-    build_runtime_package, build_test_runtime_package, build_wasm_export_package,
-    build_wasm_test_runtime_package, collect_test_funcs, exported_funcs, format_runtime_body,
-    format_runtime_body_excerpt, format_runtime_package, format_runtime_verify_failure,
-    ingot_contracts, runtime_instance_stable_key, runtime_instance_symbol_key,
-    runtime_param_accesses, scalar_raw_memory_size_bytes, serialize_const_region_bytes,
-    wasm_exports,
+    ScalarClass, ScalarRepr, ScalarRole, StructLayout, TestFunc, TrapKind, VariantId,
+    WASM_ALLOCATOR_EXPORTS, WASM_MEMORY_EXPORT, WasmExport, WasmExportPackage, WasmParamShape,
+    WasmResultShape, build_ingot_module_runtime_package, build_native_package,
+    build_native_test_runtime_package, build_runtime_package, build_test_runtime_package,
+    build_wasm_export_package, build_wasm_test_runtime_package, collect_test_funcs, exported_funcs,
+    format_runtime_body, format_runtime_body_excerpt, format_runtime_package,
+    format_runtime_verify_failure, ingot_contracts, runtime_instance_stable_key,
+    runtime_instance_symbol_key, runtime_param_accesses, scalar_raw_memory_size_bytes,
+    serialize_const_region_bytes, wasm_exports,
 };
 pub use verify::{
     VerifyError, resolve_runtime_place, resolve_runtime_place_address_class, verify_const_region,

@@ -1,14 +1,14 @@
 use cranelift_entity::EntityRef;
 use hir::analysis::{
-    HirAnalysisDb,
+    diagnostics::DiagnosticVoucher,
     semantic::{
         PlaceProvenance, SLocal, SLocalId, SemanticBody, SemanticInstance, SemanticLocalRole,
+        SemanticNormalizationFailure,
         normalized::{
-            NDataProjection, NExpr, NIndex, NLayoutBackingSource, NLayoutLocals, NLayoutPlan,
-            NOperand, NPlace, NPlaceBase, NRootId, NRootKind, NStatementKind, NValueDefinition,
-            NValueId, NormalizedBody, normalize_runtime_semantic_body,
+            NDataProjection, NExpr, NIndex, NLayoutBackingSource, NLayoutPlan, NOperand, NPlace,
+            NPlaceBase, NRootId, NRootKind, NStatementKind, NValueId, NormalizedBody,
+            normalize_runtime_semantic_body,
         },
-        semantic_executable_control_flow,
     },
     ty::ty_check::LocalBinding,
 };
@@ -24,8 +24,9 @@ use super::{
 
 /// The admitted semantic and representation artifacts consumed by runtime lowering.
 ///
-/// `NormalizedBody` is the semantic authority, restricted to the control flow
-/// the borrow check proved executable. `NLayoutPlan` records source and
+/// `NormalizedBody` is the semantic authority: the runtime body, folded and
+/// cut to the control flow the borrow check proved executable by
+/// [`normalize_runtime_semantic_body`]. `NLayoutPlan` records source and
 /// backing metadata; `value_locals` assigns runtime storage independently of that
 /// source identity. Synthetic values never overwrite their containing source local.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,47 +88,26 @@ impl RuntimeRootDemand {
 
 impl<'db> RuntimeSemanticBody<'db> {
     pub(crate) fn admitted(
-        db: &'db dyn HirAnalysisDb,
+        db: &'db dyn MirDb,
         instance: SemanticInstance<'db>,
     ) -> Result<Self, LowerError> {
-        let mut artifacts = normalize_runtime_semantic_body(db, instance).map_err(|error| {
-            LowerError::Unsupported(format!(
-                "semantic normalization failed for {:?}: {error:?}",
-                instance.key(db)
-            ))
-        })?;
-        let source = instance.body(db).clone();
-        let representations =
-            NLayoutLocals::new(db, &artifacts.body, &artifacts.layout_plan, &source);
-
-        // Runtime code is the control flow the borrow check proved executable,
-        // so representation choices and the summary's return contract agree on
-        // which paths run. Code after a diverging call, unreachable blocks, and
-        // infeasible edges become unreachable.
-        let executable = semantic_executable_control_flow(db, instance)
-            .expect("runtime lowering requires a solved borrow check");
-        let body = &mut artifacts.body;
-        executable.restrict(body);
-        let defined = |value: NValueId| match body.values[value.index()].definition {
-            NValueDefinition::EntryParam { .. } => true,
-            NValueDefinition::BlockParam { block, index } => {
-                (index as usize) < body.blocks[block.index()].params.len()
-            }
-            NValueDefinition::Statement { block, statement } => {
-                (statement as usize) < body.blocks[block.index()].statements.len()
-            }
-        };
-        artifacts
-            .layout_plan
-            .use_backings
-            .retain(|backing| defined(backing.value));
-
+        let artifacts =
+            normalize_runtime_semantic_body(db, instance).map_err(|error| match error {
+                SemanticNormalizationFailure::Rejected(diag)
+                | SemanticNormalizationFailure::InternalFailure(diag) => {
+                    LowerError::Analysis(diag.to_complete(db))
+                }
+                SemanticNormalizationFailure::Blocked(_) => LowerError::Unsupported(format!(
+                    "semantic normalization failed for {:?}: {error:?}",
+                    instance.key(db)
+                )),
+            })?;
         Ok(Self {
             normalized: artifacts.body,
             layout_plan: artifacts.layout_plan,
-            source,
-            locals: representations.locals,
-            value_locals: representations.value_locals,
+            source: instance.body(db).clone(),
+            locals: artifacts.layout_locals.locals,
+            value_locals: artifacts.layout_locals.value_locals,
         })
     }
 

@@ -40,7 +40,7 @@ use crate::{
         ConstScalar, LayoutId, LayoutKey, PlaceElem, PlaceRoot, RBlock, RBlockId, RExpr, RLocal,
         RLocalId, RStmt, RTerminator, RefKind, RefView, RuntimeBody, RuntimeBuiltin,
         RuntimeCarrier, RuntimeClass, RuntimeLocalRoot, RuntimeOrigin, RuntimeParam, RuntimePlace,
-        ScalarClass, ScalarRepr, ScalarRole, StructLayout, synthetic::uint_scalar,
+        ScalarClass, ScalarRepr, ScalarRole, StructLayout, TrapKind, synthetic::uint_scalar,
     },
 };
 
@@ -246,7 +246,7 @@ fn held_at_entry(body: &RuntimeBody<'_>) -> Vec<Option<Held>> {
             };
             if entry[successor.index()].as_ref() != Some(&joined) {
                 entry[successor.index()] = Some(joined);
-                pending.push(successor);
+                pending.push(*successor);
             }
         }
     }
@@ -359,7 +359,7 @@ pub fn lane_halt_points<'db>(
                 let taken = cases.into_iter().find(|(case, _)| case == value);
                 vec![taken.map_or(*default, |(_, target)| target)]
             }
-            terminator => terminator.successors(),
+            terminator => terminator.successors().into_iter().copied().collect(),
         };
         pending.extend(successors.into_iter().map(|next| (next, state.clone())));
     }
@@ -467,7 +467,7 @@ impl<'db> Unwinder<'_, 'db> {
     fn new_block(&mut self, origin: RuntimeOrigin<'db>) -> RBlockId {
         self.body.blocks.push(RBlock {
             stmts: Vec::new(),
-            terminator: RTerminator::Trap,
+            terminator: RTerminator::Trap(TrapKind::Unreachable),
         });
         self.body.stmt_origins.push(Vec::new());
         self.body.terminator_origins.push(origin);
@@ -547,7 +547,7 @@ impl<'db> Unwinder<'_, 'db> {
                 expr: RExpr::ConstScalar(ConstScalar::Bool(false)),
             });
             for stmt in &self.flushes[&copy] {
-                for local in stmt.locals(&self.body.provider_bindings) {
+                for local in stmt.resolved_locals(&self.body.provider_bindings) {
                     let data = &self.body.locals[local.index()];
                     if let (
                         RuntimeCarrier::Value(class),
@@ -833,7 +833,7 @@ impl<'db> Unwinder<'_, 'db> {
         let origins = std::mem::take(&mut self.body.stmt_origins[block.index()]);
         let terminator = std::mem::replace(
             &mut self.body.blocks[block.index()].terminator,
-            RTerminator::Trap,
+            RTerminator::Trap(TrapKind::Unreachable),
         );
         let terminator_origin = self.body.terminator_origins[block.index()];
         let Some(mut held) = held else {

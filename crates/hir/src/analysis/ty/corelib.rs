@@ -196,6 +196,8 @@ define_runtime_intrinsics! {
     NeedsDrop => (Core, ["mem", "needs_drop"]),
     PtrOffsetBytes => (Core, ["ptr", "offset_bytes"]),
     PtrEq => (Core, ["ptr", "addr_eq"]),
+    BytesPtr => (Core, ["ptr", "bytes_ptr"]),
+    BytesMutPtr => (Core, ["ptr", "bytes_mut_ptr"]),
     Mload => (Std, ["evm", "ops", "mload"]),
     Mstore => (Std, ["evm", "ops", "mstore"]),
     Mstore8 => (Std, ["evm", "ops", "mstore8"]),
@@ -268,11 +270,22 @@ define_runtime_intrinsics! {
     Stop => (Std, ["evm", "ops", "stop"]),
     Panic => (Core, ["panic"]),
     PanicWithValue => (Core, ["panic_with_value"]),
+    PanicUnwrapErr => (Core, ["panic_unwrap_err"]),
     PanicCode => (Core, ["panic_code"]),
     Todo => (Core, ["todo"]),
     IntrinsicKeccak256 => (Core, ["intrinsic", "__keccak256"]),
     IntrinsicKeccakWords => (Core, ["intrinsic", "__keccak_words"]),
     Clear => (Core, ["intrinsic", "clear"]),
+}
+
+impl RuntimeBuiltinFuncKind {
+    /// Whether this is a panic with a payload value: `panic_with_value`, or
+    /// `panic_unwrap_err`, which `Result::unwrap` panics with. Both revert
+    /// with the payload's encoding and behave alike everywhere, except for
+    /// the trap a native target reports for a payload without an encoding.
+    pub fn is_panic_with_value(self) -> bool {
+        matches!(self, Self::PanicWithValue | Self::PanicUnwrapErr)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -300,7 +313,17 @@ pub(crate) enum CtfeExternIntrinsic {
     MulMod,
     LeadingZeros,
     TrailingZeros,
+    Abort(AbortIntrinsic),
+}
+
+/// An aborting function: constant evaluation stops with an error at a call.
+#[derive(Clone, Copy)]
+pub(crate) enum AbortIntrinsic {
+    Panic,
     PanicCode,
+    PanicWithValue,
+    Todo,
+    RevertEmpty,
 }
 
 pub(crate) fn ctfe_extern_intrinsic_kind<'db>(
@@ -319,7 +342,21 @@ pub(crate) fn ctfe_extern_intrinsic_kind<'db>(
         Some(RuntimeBuiltinFuncKind::TrailingZeros) => {
             return Some(CtfeExternIntrinsic::TrailingZeros);
         }
-        Some(RuntimeBuiltinFuncKind::PanicCode) => return Some(CtfeExternIntrinsic::PanicCode),
+        Some(RuntimeBuiltinFuncKind::Panic) => {
+            return Some(CtfeExternIntrinsic::Abort(AbortIntrinsic::Panic));
+        }
+        Some(RuntimeBuiltinFuncKind::PanicCode) => {
+            return Some(CtfeExternIntrinsic::Abort(AbortIntrinsic::PanicCode));
+        }
+        Some(kind) if kind.is_panic_with_value() => {
+            return Some(CtfeExternIntrinsic::Abort(AbortIntrinsic::PanicWithValue));
+        }
+        Some(RuntimeBuiltinFuncKind::Todo) => {
+            return Some(CtfeExternIntrinsic::Abort(AbortIntrinsic::Todo));
+        }
+        Some(RuntimeBuiltinFuncKind::RevertEmpty) => {
+            return Some(CtfeExternIntrinsic::Abort(AbortIntrinsic::RevertEmpty));
+        }
         _ => {}
     }
     if lib_func_matches(db, func, "core::intrinsic::size_of") {

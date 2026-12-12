@@ -27,7 +27,8 @@ use crate::{
     runtime::{
         Layout, LayoutId, LowerError, PlaceRoot, RBlock, RBlockId, RExpr, RLocal, RLocalId, RStmt,
         RTerminator, RuntimeBody, RuntimeCarrier, RuntimeClass, RuntimeLocalRoot, RuntimeOrigin,
-        RuntimeProviderBindingId, ScalarClass, ScalarRepr, ScalarRole, synthetic::uint_scalar,
+        RuntimeProviderBindingId, ScalarClass, ScalarRepr, ScalarRole, TrapKind,
+        synthetic::uint_scalar,
     },
 };
 
@@ -153,7 +154,7 @@ fn inline_session<'db>(
             site_index += 1;
             RTerminator::Goto(after_call)
         }
-        _ => RTerminator::Trap,
+        _ => RTerminator::Trap(TrapKind::Unreachable),
     });
     body.blocks[block.index()].terminator = RTerminator::Goto(ramp[0]);
     let exits: Vec<_> = callee
@@ -173,7 +174,7 @@ fn inline_session<'db>(
         let after_end = split_block(body, block, stmt);
         let slide = splice.copy(body, |_, terminator| match terminator {
             RTerminator::Return(_) => RTerminator::Goto(after_end),
-            _ => RTerminator::Trap,
+            _ => RTerminator::Trap(TrapKind::Unreachable),
         });
         let mut resumes = yields.iter().map(|resume| slide[resume.index()]);
         let dispatch = match site {
@@ -190,7 +191,9 @@ fn inline_session<'db>(
             }
             // A projection that never yields, as one indexing a zero-length
             // array, diverges at the call: nothing reaches the session's end.
-            None => resumes.next().map_or(RTerminator::Trap, RTerminator::Goto),
+            None => resumes
+                .next()
+                .map_or(RTerminator::Trap(TrapKind::Unreachable), RTerminator::Goto),
         };
         body.blocks[block.index()].terminator = dispatch;
     }
@@ -219,16 +222,16 @@ fn sum_shape_sites<'db>(callee: &RuntimeBody<'db>) -> Option<(LayoutId<'db>, Sum
         for stmt in &block.stmts {
             if let RStmt::Assign { dst, expr } = stmt {
                 assigned.entry(*dst).or_default().push(expr);
-                for value in expr.clone().values_mut() {
+                for value in expr.values() {
                     *uses.entry(*value).or_default() += 1;
                 }
             } else {
-                for local in stmt.clone().locals_mut() {
+                for local in stmt.locals() {
                     *uses.entry(*local).or_default() += 1;
                 }
             }
         }
-        for value in block.terminator.clone().values_mut() {
+        for value in block.terminator.values() {
             *uses.entry(*value).or_default() += 1;
         }
     }
@@ -319,7 +322,7 @@ impl SumShapeUses {
             };
             if !replaced
                 && stmt
-                    .locals(&body.provider_bindings)
+                    .resolved_locals(&body.provider_bindings)
                     .into_iter()
                     .any(mentioned)
             {
@@ -334,10 +337,10 @@ impl SumShapeUses {
             if !matched
                 && block
                     .terminator
-                    .clone()
-                    .values_mut()
+                    .values()
                     .into_iter()
-                    .any(|value| mentioned(*value))
+                    .copied()
+                    .any(mentioned)
             {
                 return None;
             }
@@ -653,15 +656,9 @@ fn slide_locals<'db>(
         }
         let data = &callee.blocks[block.index()];
         for stmt in &data.stmts {
-            locals.extend(stmt.locals(&callee.provider_bindings));
+            locals.extend(stmt.resolved_locals(&callee.provider_bindings));
         }
-        locals.extend(
-            data.terminator
-                .clone()
-                .values_mut()
-                .into_iter()
-                .map(|value| *value),
-        );
+        locals.extend(data.terminator.values());
         stack.extend(data.terminator.successors());
     }
     locals
@@ -773,7 +770,10 @@ fn split_block(body: &mut RuntimeBody<'_>, block: RBlockId, stmt: usize) -> RBlo
     let origins = body.stmt_origins[index].split_off(stmt + 1);
     body.blocks[index].stmts.pop();
     body.stmt_origins[index].pop();
-    let terminator = std::mem::replace(&mut body.blocks[index].terminator, RTerminator::Trap);
+    let terminator = std::mem::replace(
+        &mut body.blocks[index].terminator,
+        RTerminator::Trap(TrapKind::Unreachable),
+    );
     body.stmt_origins.push(origins);
     body.terminator_origins.push(body.terminator_origins[index]);
     // The rest of the block goes on carrying what the block carried.

@@ -4,67 +4,34 @@ expression: diags
 input_file: fixtures/ty_check/byte_conversions_require_copy.fe
 ---
 error[6-0003]: trait bound is not satisfied
-    ┌─ byte_conversions_require_copy.fe:8:13
+    ┌─ byte_conversions_require_copy.fe:7:13
     │
-  8 │     buffers.into_bytes()
+  7 │     buffers.into_bytes()
     │             ^^^^^^^^^^ `MemBuffer` doesn't implement `Copy`
     │
-    ┌─ src/ptr.fe:235:18
+    ┌─ src/ptr.fe:245:18
     │
-235 │         where T: Copy + PlainData
+245 │         where T: Copy
     │                  ---- required by this bound on `into_bytes`
 
 error[6-0003]: trait bound is not satisfied
-    ┌─ byte_conversions_require_copy.fe:8:13
+    ┌─ byte_conversions_require_copy.fe:11:13
     │
-  8 │     buffers.into_bytes()
-    │             ^^^^^^^^^^ `MemBuffer` doesn't implement `PlainData`
-    │
-    ┌─ src/ptr.fe:235:25
-    │
-235 │         where T: Copy + PlainData
-    │                         --------- required by this bound on `into_bytes`
-
-error[6-0003]: trait bound is not satisfied
-    ┌─ byte_conversions_require_copy.fe:12:13
-    │
- 12 │     buffers.into_buffer()
+ 11 │     buffers.into_buffer()
     │             ^^^^^^^^^^^ `MemBuffer` doesn't implement `Copy`
     │
-    ┌─ src/ptr.fe:263:18
+    ┌─ src/ptr.fe:269:18
     │
-263 │         where T: Copy + PlainData
+269 │         where T: Copy
     │                  ---- required by this bound on `into_buffer`
 
 error[6-0003]: trait bound is not satisfied
-    ┌─ byte_conversions_require_copy.fe:12:13
+    ┌─ byte_conversions_require_copy.fe:16:12
     │
- 12 │     buffers.into_buffer()
-    │             ^^^^^^^^^^^ `MemBuffer` doesn't implement `PlainData`
-    │
-    ┌─ src/ptr.fe:263:25
-    │
-263 │         where T: Copy + PlainData
-    │                         --------- required by this bound on `into_buffer`
-
-error[6-0003]: trait bound is not satisfied
-    ┌─ byte_conversions_require_copy.fe:17:12
-    │
- 17 │     values.into_buffer()
+ 16 │     values.into_buffer()
     │            ^^^^^^^^^^^ `T` doesn't implement `Copy`
     │
-    ┌─ src/ptr.fe:263:18
+    ┌─ src/ptr.fe:269:18
     │
-263 │         where T: Copy + PlainData
+269 │         where T: Copy
     │                  ---- required by this bound on `into_buffer`
-
-error[6-0003]: trait bound is not satisfied
-    ┌─ byte_conversions_require_copy.fe:17:12
-    │
- 17 │     values.into_buffer()
-    │            ^^^^^^^^^^^ `T` doesn't implement `PlainData`
-    │
-    ┌─ src/ptr.fe:263:25
-    │
-263 │         where T: Copy + PlainData
-    │                         --------- required by this bound on `into_buffer`

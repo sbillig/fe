@@ -104,12 +104,7 @@ impl<'db> Link2Writer<'db> {
         let executable = semantic_executable_control_flow(db, instance);
         let runtime = normalize_runtime_semantic_body(db, instance)
             .ok()
-            .zip(executable)
-            .map(|(artifacts, executable)| {
-                let mut body = artifacts.body;
-                executable.restrict(&mut body);
-                body
-            });
+            .map(|artifacts| artifacts.body);
         let checked = normalize_semantic_body(db, instance)
             .ok()
             .map(|artifacts| artifacts.body);

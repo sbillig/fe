@@ -1555,10 +1555,14 @@ pub(crate) fn validate_unevaluated_const_ty<'db>(
     } else {
         expected_ty
     };
+    // A selected default's declared type can be a projection (`Self::X`)
+    // that only normalizes once its implementation is known.
+    let [specialized_check_ty, expected_check_ty] = [specialized_check_ty, expected_ty]
+        .map(|ty| normalize_ty(db, ty, body.scope(), PredicateListId::empty_list(db)));
     check_const_ty(
         db,
         specialized_check_ty,
-        Some(expected_ty),
+        Some(expected_check_ty),
         &mut UnificationTable::new(db),
     )?;
     Ok(ValidatedUnEvaluatedConst {
@@ -1930,7 +1934,13 @@ pub(crate) fn evaluate_const_ty<'db>(
     // type). Only materialize it where the body can observe the capture.
     let capture_cell = OnceCell::new();
     let capture_subst = || capture_cell.get_or_init(|| capture.complete(db)).as_ref();
-    let has_captures = || capture_subst().is_some_and(|subst| !subst.values().is_empty());
+    // Whether the body can observe a capture does not depend on the formals
+    // being settled: asking `complete` would read them.
+    let has_captures = || match &capture {
+        ConstCaptureEnv::Empty => false,
+        ConstCaptureEnv::Identity(domain) => domain.has_formals(db),
+        ConstCaptureEnv::Bound(subst) => !subst.values().is_empty(),
+    };
 
     let Partial::Present(expr) = body.expr(db).data(db, body) else {
         return ConstTyId::invalid(db, InvalidCause::ParseError);
@@ -2185,10 +2195,10 @@ pub(crate) fn invalid_cause_from_ctfe_error<'db>(
             expr,
             message: message.clone(),
         },
-        CtfeError::Panicked { code, .. } => InvalidCause::ConstEvalPanicked {
+        CtfeError::Aborted { abort, .. } => InvalidCause::ConstEvalAborted {
             body,
             expr,
-            code: *code,
+            abort: *abort,
         },
         CtfeError::DivisionByZero { .. } => InvalidCause::ConstEvalDivisionByZero { body, expr },
         CtfeError::OutOfBounds { .. } => InvalidCause::ConstEvalOutOfBounds { body, expr },
@@ -2220,6 +2230,11 @@ pub(crate) fn invalid_cause_from_ctfe_error<'db>(
         CtfeError::RecursiveConst { .. } => InvalidCause::ConstEvalRecursiveConst { body, expr },
         CtfeError::NonConstCall { .. } => InvalidCause::ConstEvalNonConstCall { body, expr },
         CtfeError::InvalidBody { .. } => InvalidCause::Other,
+        CtfeError::BodyCheckFailed { diagnostic, .. } => InvalidCause::ConstEvalBodyCheck {
+            body,
+            expr,
+            diagnostic: *diagnostic,
+        },
         CtfeError::NotConstEvaluable { .. } => InvalidCause::ConstEvalUnsupported { body, expr },
         CtfeError::CalleeError { .. } => {
             unreachable!("root_ctfe_error must unwrap callee failures")
@@ -2262,12 +2277,13 @@ pub(crate) fn root_ctfe_error<'a, 'db>(
         }
         CtfeError::NotConstEvaluable { origin }
         | CtfeError::AssertionFailed { origin, .. }
-        | CtfeError::Panicked { origin, .. }
+        | CtfeError::Aborted { origin, .. }
         | CtfeError::InvalidOperation { origin, .. }
         | CtfeError::InvalidBorrow { origin }
         | CtfeError::InvalidProviderUse { origin }
         | CtfeError::NonConstCall { origin }
         | CtfeError::InvalidBody { origin }
+        | CtfeError::BodyCheckFailed { origin, .. }
         | CtfeError::DivisionByZero { origin }
         | CtfeError::ArithmeticOverflow { origin }
         | CtfeError::NegativeExponent { origin }
@@ -2610,11 +2626,12 @@ pub(super) fn const_ty_from_trait_const<'db>(
     let Selection::Unique(resolved) = resolve_trait_impl_instance(db, solve_cx, inst) else {
         return None;
     };
-    const_ty_from_resolved_trait_const(db, resolved, name)
+    const_ty_from_resolved_trait_const(db, solve_cx, resolved, name)
 }
 
 pub(crate) fn const_ty_from_resolved_trait_const<'db>(
     db: &'db dyn HirAnalysisDb,
+    solve_cx: TraitSolveCx<'db>,
     resolved: ResolvedImplInstance<'db>,
     name: IdentId<'db>,
 ) -> Option<ConstTyId<'db>> {
@@ -2625,7 +2642,8 @@ pub(crate) fn const_ty_from_resolved_trait_const<'db>(
     }
     let inst = resolved.trait_inst();
     let trait_ = inst.def(db);
-    let (body, template_ty, subst) = selected_assoc_const_body_template(db, resolved, name)?;
+    let (body, template_ty, subst) =
+        selected_assoc_const_body_template(db, solve_cx, resolved, name)?;
     let template_ty = Some(template_ty);
     let capture = ConstCaptureEnv::from_subst(db, subst);
 
@@ -3260,10 +3278,20 @@ impl<'db> ConstCaptureEnv<'db> {
 
     /// The semantic substitution a captured body is evaluated under.
     pub(crate) fn generic_subst(&self, db: &'db dyn HirAnalysisDb) -> GenericSubst<'db> {
-        self.complete(db).map_or_else(
-            || GenericSubst::none(db),
-            |subst| GenericSubst::complete(db, subst),
-        )
+        // An identity capture of formals that a cycle has not settled yet is not
+        // recorded: they stand for answers still to come.
+        self.complete(db)
+            .filter(|subst| {
+                !matches!(self, Self::Identity(_))
+                    || !subst.values().iter().any(|formal| {
+                        matches!(formal.data(db), TyData::ConstTy(ct)
+                            if ct.ty(db).invalid_cause(db) == Some(InvalidCause::CycleRecovery))
+                    })
+            })
+            .map_or_else(
+                || GenericSubst::none(db),
+                |subst| GenericSubst::complete(db, subst),
+            )
     }
 
     /// Folds a bound capture's range values. Identity captures keep their

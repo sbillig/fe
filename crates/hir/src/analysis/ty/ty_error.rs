@@ -15,19 +15,19 @@ use crate::analysis::{
     HirAnalysisDb,
     name_resolution::{
         ExpectedPathKind, NameResKind, PathRes, PathResErrorKind, diagnostics::PathResDiag,
-        resolve_path, resolve_path_with_minter, resolve_path_with_observer_and_minter,
-        resolve_trait_path_with_observer_and_minter, resolve_type_path_definition,
-        trait_arg_path_diag,
+        resolve_path_with_minter, resolve_path_with_observer_and_minter,
+        resolve_trait_path_definition, resolve_trait_path_with_observer_and_minter,
+        resolve_type_path_definition, trait_arg_path_diag,
     },
     ty::visitor::{TyVisitor, walk_ty},
 };
 
 use super::{
-    const_ty::{ConstBodyLowering, ConstTyData, LoweringContext, ty_is_fully_ground},
-    diagnostics::{ImplDiag, TraitConstraintDiag, TyDiagCollection, TyLowerDiag},
+    const_ty::{ConstTyData, LoweringContext, ty_is_fully_ground},
+    diagnostics::{ImplDiag, TyDiagCollection, TyLowerDiag},
     normalize::normalize_ty,
     shape::{lower_shape_list, lower_shape_value, param_product_diags, shape_value_diags},
-    trait_resolution::{PredicateListId, TraitSolveCx, WellFormedness, check_ty_wf},
+    trait_resolution::{PredicateListId, TraitSolveCx, check_ty_wf},
     ty_def::{InvalidCause, Kind, ShapeMode, TyData, TyId},
     ty_lower::{lower_hir_ty, lower_hir_ty_in_mode, lower_kind_in_bounds},
 };
@@ -64,7 +64,14 @@ pub(crate) fn trait_ref_arg_diags<'db>(
             trait_path_visibility_diag(db, path, span.clone().path(), scope, assumptions)
                 .into_iter()
                 .collect();
-        diags.extend(path_arg_diags(db, path, span.path(), scope, assumptions));
+        diags.extend(path_arg_diags(
+            db,
+            path,
+            span.path(),
+            scope,
+            assumptions,
+            &LoweringContext::new(),
+        ));
         diags
     })
 }
@@ -93,7 +100,7 @@ fn trait_path_visibility_diag<'db>(
                 invisible = Some((p, reso.name_span(db)));
             }
         },
-        &LoweringContext::for_const_bodies(ConstBodyLowering::Eager),
+        &LoweringContext::new(),
     );
     let (p, deriv_span) = invisible.filter(|_| resolved.is_ok())?;
     let ident = p.ident(db).to_opt()?;
@@ -105,14 +112,14 @@ fn trait_path_visibility_diag<'db>(
 /// arguments, each at its own span: a path in one that names no type as
 /// resolving the trait path reports it, and otherwise what lowering the
 /// argument finds, where a path may name a constant as in a type's generic
-/// arguments. An associated-type binding, which lowering never checks,
-/// reports any error.
+/// arguments. An associated-type binding reports any error at its own span.
 pub(crate) fn path_arg_diags<'db>(
     db: &'db dyn HirAnalysisDb,
     path: PathId<'db>,
     path_span: LazyPathSpan<'db>,
     scope: ScopeId<'db>,
     assumptions: PredicateListId<'db>,
+    lowering_cx: &LoweringContext<'db>,
 ) -> Vec<TyDiagCollection<'db>> {
     // A bound fixes each associated item, at each mode, once.
     let mut bound: Vec<(_, LazyGenericArgSpan<'db>)> = Vec::new();
@@ -138,9 +145,15 @@ pub(crate) fn path_arg_diags<'db>(
     path_generic_args(db, path, path_span.clone())
         .enumerate()
         .flat_map(|(idx, (arg, span))| {
-            if let Some(diag) =
-                trait_arg_path_diag(db, path, path_span.clone(), idx, scope, assumptions)
-            {
+            if let Some(diag) = trait_arg_path_diag(
+                db,
+                path,
+                path_span.clone(),
+                idx,
+                scope,
+                assumptions,
+                lowering_cx,
+            ) {
                 return vec![diag];
             }
             match arg {
@@ -149,7 +162,7 @@ pub(crate) fn path_arg_diags<'db>(
                         db,
                         assumptions,
                         diags: Vec::new(),
-                        const_bodies: ConstBodyLowering::Eager,
+                        lowering_cx,
                     };
                     vis.visit_generic_arg(&mut VisitorCtxt::new(db, scope, span), arg);
                     vis.diags
@@ -160,10 +173,7 @@ pub(crate) fn path_arg_diags<'db>(
                     };
                     let span = span.into_assoc_type_arg();
                     let decl = binding.name.to_opt().and_then(|name| {
-                        match resolve_path(db, path, scope, assumptions, false) {
-                            Ok(PathRes::Trait(inst)) => inst.def(db).assoc_ty(db, name),
-                            _ => None,
-                        }
+                        resolve_trait_path_definition(db, path, scope)?.assoc_ty(db, name)
                     });
                     // An associated shape is bound to a shape at a mode, and
                     // nothing else is bound at one.
@@ -176,19 +186,20 @@ pub(crate) fn path_arg_diags<'db>(
                             if !diags.is_empty() {
                                 return diags;
                             }
-                            let diags = shape_value_diags(db, ty, scope, span.clone(), assumptions);
-                            if !diags.is_empty() || mode == TypeMode::Mut {
-                                return diags;
-                            }
-                            let value = lower_shape_value(
+                            let diags = shape_value_diags(
                                 db,
                                 ty,
                                 scope,
+                                span.clone(),
                                 assumptions,
-                                &LoweringContext::new(),
-                            )
-                            .at_shape_mode(db, ShapeMode::Ref)
-                            .as_shape_part(db);
+                                lowering_cx,
+                            );
+                            if !diags.is_empty() || mode == TypeMode::Mut {
+                                return diags;
+                            }
+                            let value = lower_shape_value(db, ty, scope, assumptions, lowering_cx)
+                                .at_shape_mode(db, ShapeMode::Ref)
+                                .as_shape_part(db);
                             binding
                                 .name
                                 .to_opt()
@@ -213,14 +224,26 @@ pub(crate) fn path_arg_diags<'db>(
                         }
                         (false, None) => {
                             let span = span.ty();
-                            let diags =
-                                collect_hir_ty_diags(db, scope, ty, span.clone(), assumptions);
+                            let diags = collect_hir_ty_diags_with_cx(
+                                db,
+                                scope,
+                                ty,
+                                span.clone(),
+                                assumptions,
+                                lowering_cx,
+                            );
                             // A type is of its declaration's kind: `*`, unless
                             // a bound gives another.
                             let expected = decl
                                 .and_then(|decl| lower_kind_in_bounds(&decl.bounds))
                                 .unwrap_or(Kind::Star);
-                            let given = lower_hir_ty(db, ty, scope, assumptions);
+                            let given = lower_hir_ty_in_mode(
+                                db,
+                                ty,
+                                scope,
+                                assumptions,
+                                lowering_cx.const_bodies(),
+                            );
                             if diags.is_empty()
                                 && !given.has_invalid(db)
                                 && !given.kind(db).does_match(&expected)
@@ -260,11 +283,12 @@ pub(crate) fn path_generic_arg_diags<'db>(
     assumptions: PredicateListId<'db>,
     call: bool,
 ) -> Vec<TyDiagCollection<'db>> {
+    let lowering_cx = LoweringContext::new();
     let mut vis = HirTyErrVisitor {
         db,
         assumptions,
         diags: Vec::new(),
-        const_bodies: ConstBodyLowering::Eager,
+        lowering_cx: &lowering_cx,
     };
     vis.visit_path_args(path, path_span, scope, call);
     vis.diags
@@ -280,11 +304,12 @@ pub(crate) fn generic_arg_list_diags<'db>(
     scope: ScopeId<'db>,
     assumptions: PredicateListId<'db>,
 ) -> Vec<TyDiagCollection<'db>> {
+    let lowering_cx = LoweringContext::new();
     let mut vis = HirTyErrVisitor {
         db,
         assumptions,
         diags: Vec::new(),
-        const_bodies: ConstBodyLowering::Eager,
+        lowering_cx: &lowering_cx,
     };
     for (idx, arg) in args.data(db).iter().enumerate() {
         if !matches!(arg, GenericArg::Infer) {
@@ -330,13 +355,13 @@ pub fn collect_hir_ty_diags<'db>(
     span: LazyTySpan<'db>,
     assumptions: PredicateListId<'db>,
 ) -> Vec<TyDiagCollection<'db>> {
-    collect_hir_ty_diags_in_mode(
+    collect_hir_ty_diags_with_cx(
         db,
         scope,
         hir_ty,
         span,
         assumptions,
-        ConstBodyLowering::Eager,
+        &LoweringContext::new(),
     )
 }
 
@@ -349,33 +374,33 @@ pub(crate) fn collect_hir_ty_diags_deferred<'db>(
     span: LazyTySpan<'db>,
     assumptions: PredicateListId<'db>,
 ) -> Vec<TyDiagCollection<'db>> {
-    collect_hir_ty_diags_in_mode(
+    collect_hir_ty_diags_with_cx(
         db,
         scope,
         hir_ty,
         span,
         assumptions,
-        ConstBodyLowering::Deferred,
+        &LoweringContext::deferred(),
     )
 }
 
-fn collect_hir_ty_diags_in_mode<'db>(
+pub(crate) fn collect_hir_ty_diags_with_cx<'db>(
     db: &'db dyn HirAnalysisDb,
     scope: ScopeId<'db>,
     hir_ty: TypeId<'db>,
     span: LazyTySpan<'db>,
     assumptions: PredicateListId<'db>,
-    const_bodies: ConstBodyLowering,
+    lowering_cx: &LoweringContext<'db>,
 ) -> Vec<TyDiagCollection<'db>> {
     // Try precise HIR-based errors first
     let diags =
-        collect_ty_lower_errors_in_mode(db, scope, hir_ty, span.clone(), assumptions, const_bodies);
+        collect_ty_lower_errors_with_cx(db, scope, hir_ty, span.clone(), assumptions, lowering_cx);
     if !diags.is_empty() {
         return diags;
     }
 
     // Fall back to semantic errors
-    let ty = lower_hir_ty_in_mode(db, hir_ty, scope, assumptions, const_bodies);
+    let ty = lower_hir_ty_in_mode(db, hir_ty, scope, assumptions, lowering_cx.const_bodies());
     if let Some(diag) = emit_invalid_ty_error(db, ty, span.clone().into()) {
         return vec![diag];
     }
@@ -409,47 +434,43 @@ pub fn collect_ty_lower_errors<'db>(
     span: LazyTySpan<'db>,
     assumptions: PredicateListId<'db>,
 ) -> Vec<TyDiagCollection<'db>> {
-    collect_ty_lower_errors_in_mode(
+    collect_ty_lower_errors_with_cx(
         db,
         scope,
         hir_ty,
         span,
         assumptions,
-        ConstBodyLowering::Eager,
+        &LoweringContext::new(),
     )
 }
 
-fn collect_ty_lower_errors_in_mode<'db>(
+fn collect_ty_lower_errors_with_cx<'db>(
     db: &'db dyn HirAnalysisDb,
     scope: ScopeId<'db>,
     hir_ty: TypeId<'db>,
     span: LazyTySpan<'db>,
     assumptions: PredicateListId<'db>,
-    const_bodies: ConstBodyLowering,
+    lowering_cx: &LoweringContext<'db>,
 ) -> Vec<TyDiagCollection<'db>> {
     let mut vis = HirTyErrVisitor {
         db,
         assumptions,
         diags: Vec::new(),
-        const_bodies,
+        lowering_cx,
     };
     let mut ctxt = VisitorCtxt::new(db, scope, span);
     vis.visit_ty(&mut ctxt, hir_ty);
     vis.diags
 }
 
-struct HirTyErrVisitor<'db> {
+struct HirTyErrVisitor<'a, 'db> {
     db: &'db dyn HirAnalysisDb,
     diags: Vec<TyDiagCollection<'db>>,
     assumptions: PredicateListId<'db>,
-    const_bodies: ConstBodyLowering,
+    lowering_cx: &'a LoweringContext<'db>,
 }
 
-impl<'db> HirTyErrVisitor<'db> {
-    fn path_context(&self) -> LoweringContext<'db> {
-        LoweringContext::for_const_bodies(self.const_bodies)
-    }
-
+impl<'db> HirTyErrVisitor<'_, 'db> {
     fn push_opt_diag(&mut self, diag: Option<TyDiagCollection<'db>>) {
         if let Some(diag) = diag {
             self.diags.push(diag)
@@ -475,8 +496,14 @@ impl<'db> HirTyErrVisitor<'db> {
             && let Some(NameResKind::Scope(ScopeId::Item(ItemKind::Trait(_)))) =
                 resolve_type_path_definition(db, path, scope)
         {
-            self.diags
-                .extend(path_arg_diags(db, path, path_span, scope, self.assumptions));
+            self.diags.extend(path_arg_diags(
+                db,
+                path,
+                path_span,
+                scope,
+                self.assumptions,
+                self.lowering_cx,
+            ));
             return;
         }
         if let PathKind::QualifiedType { type_, trait_ } = path.kind(db) {
@@ -498,7 +525,7 @@ impl<'db> HirTyErrVisitor<'db> {
     }
 }
 
-impl<'db> Visitor<'db> for HirTyErrVisitor<'db> {
+impl<'db> Visitor<'db> for HirTyErrVisitor<'_, 'db> {
     fn visit_generic_arg(
         &mut self,
         ctxt: &mut VisitorCtxt<'db, LazyGenericArgSpan<'db>>,
@@ -522,7 +549,14 @@ impl<'db> Visitor<'db> for HirTyErrVisitor<'db> {
         // as a product parameter's type is.
         if let GenericArg::Type(type_arg) = arg
             && let Some(ty) = type_arg.ty.to_opt()
-            && lower_shape_list(self.db, ty, ctxt.scope(), self.assumptions).is_some()
+            && lower_shape_list(
+                self.db,
+                ty,
+                ctxt.scope(),
+                self.assumptions,
+                self.lowering_cx,
+            )
+            .is_some()
             && let Some(span) = ctxt.span()
         {
             let span = span.into_type_arg().ty();
@@ -534,6 +568,7 @@ impl<'db> Visitor<'db> for HirTyErrVisitor<'db> {
                 ctxt.scope(),
                 span,
                 self.assumptions,
+                self.lowering_cx,
             ));
             return;
         }
@@ -554,7 +589,7 @@ impl<'db> Visitor<'db> for HirTyErrVisitor<'db> {
                     ctxt.scope(),
                     self.assumptions,
                     true,
-                    &self.path_context(),
+                    self.lowering_cx,
                 ),
             ))
         } else {
@@ -615,7 +650,7 @@ impl<'db> Visitor<'db> for HirTyErrVisitor<'db> {
                         self.assumptions,
                         true,
                         &mut check_visibility,
-                        &self.path_context(),
+                        self.lowering_cx,
                     );
                     match resolved {
                         Ok(_) => {
@@ -670,7 +705,7 @@ impl<'db> Visitor<'db> for HirTyErrVisitor<'db> {
             hir_ty,
             ctxt.scope(),
             self.assumptions,
-            self.const_bodies,
+            self.lowering_cx.const_bodies(),
         );
 
         // This will report errors with nested types that are fundamental to the nested type,
@@ -737,7 +772,7 @@ impl<'db> Visitor<'db> for HirTyErrVisitor<'db> {
             self.assumptions,
             false,
             &mut check_visibility,
-            &self.path_context(),
+            self.lowering_cx,
         );
         let res = match resolved {
             Ok(res) => res,
@@ -810,7 +845,7 @@ impl<'db> Visitor<'db> for HirTyErrVisitor<'db> {
             scope,
             self.assumptions,
             &mut check_visibility,
-            &self.path_context(),
+            self.lowering_cx,
         );
         match resolved {
             Ok(res) => {
@@ -852,6 +887,7 @@ impl<'db> Visitor<'db> for HirTyErrVisitor<'db> {
                         span.clone().path(),
                         scope,
                         self.assumptions,
+                        self.lowering_cx,
                     ));
                 }
                 if self.diags.len() == before
@@ -903,18 +939,10 @@ pub(crate) fn qualified_path_wf_diags<'db>(
             {
                 let ty = lower_hir_ty(self.db, hir_ty, ctxt.scope(), self.assumptions);
                 if !ty.has_invalid(self.db)
-                    && let WellFormedness::IllFormed { goal, subgoal } =
-                        check_ty_wf(self.db, self.solve_cx, ty)
+                    && let Some(diag) =
+                        check_ty_wf(self.db, self.solve_cx, ty).diag(span.into(), true)
                 {
-                    self.diags.push(
-                        TraitConstraintDiag::TraitBoundNotSat {
-                            span: span.into(),
-                            primary_goal: goal,
-                            unsat_subgoal: subgoal,
-                            required_by: None,
-                        }
-                        .into(),
-                    );
+                    self.diags.push(diag);
                     return;
                 }
             }
@@ -971,6 +999,7 @@ pub(crate) fn first_invalid_ty_cause<'db>(
                     | InvalidCause::PathResolutionFailed { .. }
                     | InvalidCause::ParseError
                     | InvalidCause::Other
+                    | InvalidCause::CycleRecovery
             ) {
                 self.reportable.get_or_insert_with(|| cause.clone());
             }
@@ -1129,9 +1158,9 @@ pub(crate) fn diag_from_invalid_cause<'db>(
         }
         .into(),
 
-        InvalidCause::ConstEvalPanicked { body, expr, code } => TyLowerDiag::ConstEvalPanicked {
+        InvalidCause::ConstEvalAborted { body, expr, abort } => TyLowerDiag::ConstEvalAborted {
             span: expr.span(body).into(),
-            code,
+            abort,
         }
         .into(),
 
@@ -1215,6 +1244,10 @@ pub(crate) fn diag_from_invalid_cause<'db>(
             TyLowerDiag::ConstEvalRecursiveConst(expr.span(body).into()).into()
         }
 
+        InvalidCause::ConstEvalBodyCheck { diagnostic, .. } => {
+            TyLowerDiag::ConstEvalBodyCheck(diagnostic).into()
+        }
+
         InvalidCause::TypeLoweringCycle => TyLowerDiag::TypeLoweringCycle(span).into(),
 
         InvalidCause::TypeNormalizationLimit => TyLowerDiag::TypeNormalizationLimit(span).into(),
@@ -1224,6 +1257,7 @@ pub(crate) fn diag_from_invalid_cause<'db>(
         // These errors should be caught and reported elsewhere
         InvalidCause::PathResolutionFailed { .. }
         | InvalidCause::ParseError
+        | InvalidCause::CycleRecovery
         | InvalidCause::Other => return None,
     })
 }

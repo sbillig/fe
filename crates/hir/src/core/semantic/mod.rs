@@ -60,7 +60,7 @@ pub use symbol::{
     item_kind_to_url_suffix, qualify_path_with_ingot_name, scope_to_doc_path,
 };
 
-pub fn lower_hir_kind_local(k: &HirKindBound) -> Kind {
+pub fn lower_hir_kind_local<'db>(k: &HirKindBound) -> Kind<'db> {
     use crate::hir_def::Partial;
     match k {
         HirKindBound::Mono => Kind::Star,
@@ -92,8 +92,8 @@ use crate::analysis::ty::trait_def::{
     ImplementorId, ImplementorOrigin, TraitInstId, does_impl_trait_conflict, impls_for_trait_def,
 };
 use crate::analysis::ty::trait_lower::{
-    TraitRefLowerError, collect_implementor_methods, collect_trait_impls, lower_impl_trait,
-    lower_trait_ref, lower_trait_ref_deferred,
+    TraitRefLowerError, assoc_ty_mismatch_expected_kind, collect_implementor_methods,
+    collect_trait_impls, lower_impl_trait, lower_trait_ref, lower_trait_ref_deferred,
 };
 use crate::analysis::ty::trait_resolution::constraint::{
     collect_candidate_constraints, collect_constraints, collect_func_decl_constraints,
@@ -156,6 +156,7 @@ pub(crate) fn type_alias_pointer_space<'db>(
         "storage" => Some(AddressSpace::Storage),
         "transient" => Some(AddressSpace::Transient),
         "calldata" => Some(AddressSpace::Calldata),
+        "code" => Some(AddressSpace::Code),
         _ => None,
     }
 }
@@ -1574,7 +1575,14 @@ impl<'db> FuncParamView<'db> {
             return Vec::new();
         };
         let errs = if self.product(db, None).is_some() {
-            param_product_diags(db, inner_ty, func.scope(), inner_span, assumptions)
+            param_product_diags(
+                db,
+                inner_ty,
+                func.scope(),
+                inner_span,
+                assumptions,
+                &LoweringContext::new(),
+            )
         } else {
             collect_hir_ty_diags(db, func.scope(), inner_ty, inner_span, assumptions)
         };
@@ -1592,12 +1600,6 @@ impl<'db> FuncParamView<'db> {
             out.push(TyLowerDiag::ShapeWithoutMode(ty_span).into());
             return out;
         }
-        if !ty.is_star_kind(db) {
-            out.push(TyDiagCollection::from(TyLowerDiag::ExpectedStarKind(
-                ty_span.clone(),
-            )));
-            return out;
-        }
         if ty.is_const_ty(db) {
             out.push(
                 TyLowerDiag::NormalTypeExpected {
@@ -1608,11 +1610,18 @@ impl<'db> FuncParamView<'db> {
             );
             return out;
         }
+        if !ty.is_star_kind(db) {
+            out.push(TyDiagCollection::from(TyLowerDiag::ExpectedStarKind(
+                ty_span.clone(),
+            )));
+            return out;
+        }
 
         // Well-formedness / trait-bound satisfaction for parameter type
         let solve_cx =
             TraitSolveCx::new(db, func.scope()).with_assumptions(param_env(db, func.into()));
-        if let WellFormedness::IllFormed { goal, subgoal } = check_ty_wf(db, solve_cx, ty) {
+        let wf = check_ty_wf(db, solve_cx, ty);
+        if !wf.is_wf() {
             // Point at the written type inside a qualified path when that is
             // what is ill-formed.
             let precise = qualified_path_wf_diags(
@@ -1624,15 +1633,7 @@ impl<'db> FuncParamView<'db> {
                 solve_cx,
             );
             if precise.is_empty() {
-                out.push(
-                    TraitConstraintDiag::TraitBoundNotSat {
-                        span: ty_span.clone(),
-                        primary_goal: goal,
-                        unsat_subgoal: subgoal,
-                        required_by: None,
-                    }
-                    .into(),
-                );
+                out.extend(wf.diag(ty_span.clone(), true));
             } else {
                 out.extend(precise);
             }
@@ -3519,7 +3520,7 @@ impl<'db> WherePredicateView<'db> {
     }
 
     /// Lowered kind bound sourced from the where-clause, if present.
-    pub fn kind(self, db: &'db dyn HirAnalysisDb) -> Option<Kind> {
+    pub fn kind(self, db: &'db dyn HirAnalysisDb) -> Option<Kind<'db>> {
         use crate::hir_def::Partial;
         for b in &self.hir_pred(db).bounds {
             if let TypeBound::Kind(Partial::Present(kb)) = b {
@@ -3695,23 +3696,14 @@ impl<'db> TypeAlias<'db> {
         };
         let assumptions = constraints_for(db, self.into());
         let ty = lower_hir_ty(db, hir_ty, self.scope(), assumptions);
-        if let WellFormedness::IllFormed { goal, subgoal } = check_ty_wf(
+        check_ty_wf(
             db,
             TraitSolveCx::new(db, self.scope()).with_assumptions(param_env(db, self.into())),
             ty,
-        ) {
-            vec![
-                TraitConstraintDiag::TraitBoundNotSat {
-                    span: self.span().ty().into(),
-                    primary_goal: goal,
-                    unsat_subgoal: subgoal,
-                    required_by: None,
-                }
-                .into(),
-            ]
-        } else {
-            Vec::new()
-        }
+        )
+        .diag(self.span().ty().into(), true)
+        .into_iter()
+        .collect()
     }
 }
 
@@ -4409,8 +4401,7 @@ pub(crate) enum InherentImplAdmissibility<'db> {
     },
     IllFormed {
         ty: TyId<'db>,
-        goal: TraitInstId<'db>,
-        subgoal: Option<TraitInstId<'db>>,
+        wf: WellFormedness<'db>,
     },
 }
 
@@ -4495,9 +4486,7 @@ impl<'db> Impl<'db> {
             ty,
         ) {
             WellFormedness::WellFormed => InherentImplAdmissibility::Admissible { ty },
-            WellFormedness::IllFormed { goal, subgoal } => {
-                InherentImplAdmissibility::IllFormed { ty, goal, subgoal }
-            }
+            wf => InherentImplAdmissibility::IllFormed { ty, wf },
         }
     }
 
@@ -4563,10 +4552,6 @@ pub(crate) enum ImplTraitLowerError<'db> {
     Conflict {
         primary: ImplTrait<'db>,
         conflict: ImplTrait<'db>,
-    },
-    KindMismatch {
-        expected: Kind,
-        actual: TyId<'db>,
     },
 }
 
@@ -4668,17 +4653,6 @@ impl<'db> ImplTrait<'db> {
                     conflict: self,
                 });
             }
-        }
-
-        // Kind check
-        let expected_kind = implementor.trait_def(db).self_param(db).kind(db);
-
-        let self_ty = self.ty(db);
-        if self_ty.kind(db) != expected_kind {
-            return Err(ImplTraitLowerError::KindMismatch {
-                expected: expected_kind.clone(),
-                actual: implementor.self_ty(db),
-            });
         }
 
         Ok(implementor)
@@ -4968,6 +4942,17 @@ impl<'db> ImplTrait<'db> {
         trait_inst: TraitInstId<'db>,
         defer_const_bodies: bool,
     ) -> IndexMap<IdentId<'db>, TyId<'db>> {
+        let trait_def = trait_inst.def(db);
+        let sanitize = |name, ty| match assoc_ty_mismatch_expected_kind(db, trait_def, name, ty) {
+            Some(expected) => TyId::invalid(
+                db,
+                InvalidCause::KindMismatch {
+                    expected: Some(expected),
+                    given: ty,
+                },
+            ),
+            None => ty,
+        };
         // Semantic associated type implementations in this impl-trait block.
         let mut types: IndexMap<_, _> = self
             .assoc_types(db)
@@ -4977,7 +4962,8 @@ impl<'db> ImplTrait<'db> {
                 } else {
                     view.ty(db)
                 };
-                view.name(db).zip(ty)
+                let (name, ty) = view.name(db).zip(ty)?;
+                Some((name, sanitize(name, ty)))
             })
             .collect();
 
@@ -4985,7 +4971,6 @@ impl<'db> ImplTrait<'db> {
         // the trait's own scope and then instantiated with this impl's concrete args
         // (including Self). This ensures defaults like `type Output = Self` resolve
         // to the implementor's concrete self type rather than remaining as `Self`.
-        let trait_def = trait_inst.def(db);
         for view in trait_def.assoc_types(db) {
             let default = if defer_const_bodies {
                 view.candidate_default_ty(db)
@@ -4997,8 +4982,9 @@ impl<'db> ImplTrait<'db> {
             };
 
             types.entry(name).or_insert_with(|| {
-                Binder::bind(trait_inst.def(db).into(), default)
-                    .instantiate(db, trait_inst.args(db))
+                let instantiated = Binder::bind(trait_inst.def(db).into(), default)
+                    .instantiate(db, trait_inst.args(db));
+                sanitize(name, instantiated)
             });
         }
 
@@ -5072,23 +5058,14 @@ impl<'db> ImplTrait<'db> {
             return (None, Vec::new());
         }
 
-        if let WellFormedness::IllFormed { goal, subgoal } = check_ty_wf(
+        if let Some(diag) = check_ty_wf(
             db,
             TraitSolveCx::new(db, self.scope()).with_assumptions(param_env(db, self.into())),
             ty,
-        ) {
-            return (
-                None,
-                vec![
-                    TraitConstraintDiag::TraitBoundNotSat {
-                        span: self.span().ty().into(),
-                        primary_goal: goal,
-                        unsat_subgoal: subgoal,
-                        required_by: None,
-                    }
-                    .into(),
-                ],
-            );
+        )
+        .diag(self.span().ty().into(), true)
+        {
+            return (None, vec![diag]);
         }
 
         match self.lowered_implementor(db) {
@@ -5099,13 +5076,17 @@ impl<'db> ImplTrait<'db> {
                     ImplTraitLowerError::ParseError => {}
                     ImplTraitLowerError::TraitRef(lower_err) => match lower_err {
                         // The header's argument diagnostics report a path
-                        // written in an argument that names no type.
+                        // written in an argument that names no type, or an
+                        // ill-kinded associated type binding.
                         TraitRefLowerError::PathResError(err) => {
-                            if !matches!(err.kind, PathResErrorKind::TraitGenericArgType { .. })
-                                && let Some(path) = self
-                                    .trait_ref(db)
-                                    .to_opt()
-                                    .and_then(|tr| tr.path(db).to_opt())
+                            if !matches!(
+                                err.kind,
+                                PathResErrorKind::TraitGenericArgType { .. }
+                                    | PathResErrorKind::AssocArgKindMismatch { .. }
+                            ) && let Some(path) = self
+                                .trait_ref(db)
+                                .to_opt()
+                                .and_then(|tr| tr.path(db).to_opt())
                             {
                                 diags.extend(err.into_diag(
                                     db,
@@ -5126,6 +5107,16 @@ impl<'db> ImplTrait<'db> {
                                     .into(),
                                 );
                             }
+                        }
+                        TraitRefLowerError::SelfKindMismatch { expected, actual } => {
+                            diags.push(
+                                TraitConstraintDiag::TraitArgKindMismatch {
+                                    span: self.span().trait_ref(),
+                                    expected,
+                                    actual,
+                                }
+                                .into(),
+                            );
                         }
                         TraitRefLowerError::Cycle => {
                             diags.push(TraitLowerDiag::CyclicTraitRef(self).into());
@@ -5153,16 +5144,6 @@ impl<'db> ImplTrait<'db> {
                                 .into(),
                             );
                         }
-                    }
-                    ImplTraitLowerError::KindMismatch { expected, actual } => {
-                        diags.push(
-                            TraitConstraintDiag::TraitArgKindMismatch {
-                                span: self.span().trait_ref(),
-                                expected,
-                                actual,
-                            }
-                            .into(),
-                        );
                     }
                 }
                 (None, diags)
@@ -5295,7 +5276,14 @@ pub(crate) fn assoc_ty_value_diags<'db>(
     let scope = owner.scope();
     let assumptions = constraints_for(db, owner);
     let errs = if is_shape {
-        shape_value_diags(db, hir, scope, span.clone(), assumptions)
+        shape_value_diags(
+            db,
+            hir,
+            scope,
+            span.clone(),
+            assumptions,
+            &LoweringContext::new(),
+        )
     } else {
         collect_ty_lower_errors(db, scope, hir, span.clone(), assumptions)
     };
@@ -5322,22 +5310,14 @@ pub(crate) fn assoc_ty_value_diags<'db>(
             ];
         }
     }
-    if let WellFormedness::IllFormed { goal, subgoal } = check_ty_wf(
+    check_ty_wf(
         db,
         TraitSolveCx::new(db, scope).with_assumptions(param_env(db, owner)),
         ty,
-    ) {
-        return vec![
-            TraitConstraintDiag::TraitBoundNotSat {
-                span: span.into(),
-                primary_goal: goal,
-                unsat_subgoal: subgoal,
-                required_by: None,
-            }
-            .into(),
-        ];
-    }
-    Vec::new()
+    )
+    .diag(span.into(), true)
+    .into_iter()
+    .collect()
 }
 
 /// The contract an associated shape's value `ty`, given for the shape `name`
@@ -5538,13 +5518,9 @@ impl<'db> GenericParamView<'db> {
 
     /// Lazy span atom for the parameter's name token.
     ///
-    /// Returns the span for the ident of a type or const generic param,
-    /// depending on the underlying parameter kind.
+    /// Returns the span for the ident of a type, const, or shape generic param.
     pub fn name_span(&self) -> crate::span::LazySpanAtom<'db> {
-        match self.param {
-            GenericParam::Type(_) => self.span().into_type_param().name(),
-            GenericParam::Const(_) => self.span().into_const_param().name(),
-        }
+        self.span().name()
     }
 }
 
@@ -5678,6 +5654,27 @@ impl<'db> TraitAssocTypeView<'db> {
             .collect();
         idxs.into_iter()
             .map(move |idx| AssocTypeBoundView { owner: self, idx })
+    }
+
+    /// Iterate written kind bounds with their positions in the associated type's bound list.
+    ///
+    /// Associated `shape` declarations carry a synthetic `KindBound::Shape` with no AST bound
+    /// list and are excluded so every emitted diagnostic has a source span.
+    pub(crate) fn kind_bounds(
+        self,
+        db: &'db dyn HirDb,
+    ) -> impl Iterator<Item = (usize, Kind<'db>)> + 'db {
+        self.bounds_raw(db)
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, bound)| match bound {
+                TypeBound::Kind(crate::hir_def::Partial::Present(kb))
+                    if !matches!(kb, crate::hir_def::KindBound::Shape) =>
+                {
+                    Some((idx, lower_hir_kind_local(kb)))
+                }
+                _ => None,
+            })
     }
 }
 
@@ -6170,10 +6167,6 @@ impl<'db> FieldView<'db> {
         let ty = self.ty(db);
         let span = self.ty_span();
 
-        if !ty.is_star_kind(db) {
-            out.push(TyLowerDiag::ExpectedStarKind(span.clone()).into());
-            return out;
-        }
         if ty.is_const_ty(db) {
             out.push(
                 TyLowerDiag::NormalTypeExpected {
@@ -6182,6 +6175,10 @@ impl<'db> FieldView<'db> {
                 }
                 .into(),
             );
+            return out;
+        }
+        if !ty.is_star_kind(db) {
+            out.push(TyLowerDiag::ExpectedStarKind(span.clone()).into());
             return out;
         }
         if ty.is_view(db) {
@@ -6217,7 +6214,8 @@ impl<'db> FieldView<'db> {
         let owner_item = self.owner_item();
         let solve_cx =
             TraitSolveCx::new(db, owner_item.scope()).with_assumptions(param_env(db, owner_item));
-        if let WellFormedness::IllFormed { goal, subgoal } = check_ty_wf(db, solve_cx, ty) {
+        let wf = check_ty_wf(db, solve_cx, ty);
+        if !wf.is_wf() {
             // Point at the written type inside a qualified path when that is
             // what is ill-formed.
             let precise = hir_ty.to_opt().map_or_else(Vec::new, |hir_ty| {
@@ -6231,15 +6229,7 @@ impl<'db> FieldView<'db> {
                 )
             });
             if precise.is_empty() {
-                out.push(
-                    TraitConstraintDiag::TraitBoundNotSat {
-                        span: span.clone(),
-                        primary_goal: goal,
-                        unsat_subgoal: subgoal,
-                        required_by: None,
-                    }
-                    .into(),
-                );
+                out.extend(wf.diag(span.clone(), true));
             } else {
                 out.extend(precise);
             }
