@@ -16,7 +16,10 @@ use hir::{
         analysis_pass::AnalysisPassManager,
         diagnostics::SpannedHirAnalysisDb,
         initialize_analysis_pass,
-        semantic::{SemanticAccessAnalysisPass, SemanticInstanceKey, generated_callee_key},
+        semantic::{
+            SemanticAccessAnalysisPass, SemanticInstanceKey, contract_init_decode_key,
+            generated_callee_key,
+        },
         ty::{
             binder::Binder,
             corelib::{resolve_core_trait, resolve_lib_func_path, resolve_lib_type_path},
@@ -201,12 +204,11 @@ pub fn arm_callees<'db>(
 }
 
 /// What the compiler's deployment code calls to decode the constructor
-/// arguments: `Abi::decoder_new` and `Decode::decode_payload` at the tuple of
-/// `init`'s parameter types, which decodes from a `core::ptr::MemSpan`.
+/// arguments: `Decode::decode_from_bounded` at the tuple of `init`'s parameter
+/// types, which decodes from `std::evm::CodeArgs`.
 pub struct InitCallees<'db> {
-    pub decoder_new: SemanticInstanceKey<'db>,
-    pub decode_payload: SemanticInstanceKey<'db>,
-    pub span_ty: TyId<'db>,
+    pub decode: SemanticInstanceKey<'db>,
+    pub input_ty: TyId<'db>,
 }
 
 /// The callees of the deployment code of `contract`, if `init` takes
@@ -215,46 +217,13 @@ pub fn init_callees<'db>(
     db: &'db dyn HirAnalysisDb,
     contract: Contract<'db>,
 ) -> Result<Option<InitCallees<'db>>, Unsupported> {
-    let scope = contract.scope();
-    let missing = |what: &str| Unsupported(format!("init_entry: missing `{what}`"));
     let generated = |error| Unsupported(format!("init_entry: generated call: {error:?}"));
-    let args_ty = contract.init_args_ty(db);
-    if args_ty == TyId::unit(db) {
+    let Some(decode) = contract_init_decode_key(db, contract).map_err(generated)? else {
         return Ok(None);
-    }
-    let lib_ty = |path: &str| resolve_lib_type_path(db, scope, path).ok_or_else(|| missing(path));
-    let abi = lib_ty("std::abi::Sol")?;
-    let decoder_ty = lib_ty("std::abi::sol::SolDecoder")?;
-    let span_ty = lib_ty("core::ptr::MemSpan")?;
-    let method = |segments: &[&str], inst_args: Vec<TyId<'db>>, method: &str, own: &[TyId<'db>]| {
-        let def =
-            resolve_core_trait(db, scope, segments).ok_or_else(|| missing(&segments.join("::")))?;
-        let func = def
-            .method_defs(db)
-            .get(&IdentId::new(db, method.to_string()))
-            .copied()
-            .ok_or_else(|| missing(method))?;
-        let inst = TraitInstId::new_simple(db, def, inst_args);
-        generated_callee_key(
-            db,
-            scope,
-            PredicateListId::empty_list(db),
-            func,
-            Some(inst),
-            own,
-        )
-        .map_err(generated)
     };
-    Ok(Some(InitCallees {
-        decoder_new: method(&["abi", "Abi"], vec![abi], "decoder_new", &[])?,
-        decode_payload: method(
-            &["abi", "Decode"],
-            vec![args_ty, abi],
-            "decode_payload",
-            &[decoder_ty, span_ty],
-        )?,
-        span_ty,
-    }))
+    let input_ty = resolve_lib_type_path(db, contract.scope(), "std::evm::CodeArgs")
+        .ok_or_else(|| Unsupported("init_entry: missing `std::evm::CodeArgs`".into()))?;
+    Ok(Some(InitCallees { decode, input_ty }))
 }
 
 /// The constant whose value `owner` is, as Fe names it: its path, or its

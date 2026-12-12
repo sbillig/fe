@@ -1472,37 +1472,28 @@ impl<'db> Module<'db> {
         }
         let args_ty = contract.init_args_ty(db);
         let mut args = String::new();
-        let [bytes_in, size, tail, decoder, decoded, words] =
-            ["args", "size", "tail", "decoder", "decoded", "words"].map(var);
+        let [bytes_in, size, decoded, words] = ["args", "size", "decoded", "words"].map(var);
         let owner = BodyOwner::ContractInit { contract };
         let instance = SemanticInstance::new(db, identity_semantic_instance_key(db, owner));
         let normalized = normalize_semantic_body(db, instance)
             .map_err(|_| Unsupported("init: body does not normalize".to_string()))?;
         if let Some(callees) = init_callees(db, contract)? {
-            let decoder_new = self.instance(callees.decoder_new, Carriers::default())?;
-            // The input is a view: the value itself if a span is a snapshot.
             let input = (!ty_is_snapshot(
                 db,
                 contract.scope(),
-                callees.span_ty,
+                callees.input_ty,
                 PredicateListId::empty_list(db),
             ))
             .then_some(Carrier::Value);
             let decode = self.instance(
-                callees.decode_payload,
-                vec![Some(Carrier::Value), input].into(),
+                callees.decode,
+                vec![input, Some(Carrier::Value), Some(Carrier::Value)].into(),
             )?;
-            let span = self.value_ty(callees.span_ty)?;
+            let code_args = self.value_ty(callees.input_ty)?;
             writeln!(lines, "  let {size} := UInt256.ofNat {bytes_in}.size").unwrap();
             writeln!(
                 lines,
-                "  let {tail} ← alloc {size}\n  mstoreBytes {tail} {bytes_in}"
-            )
-            .unwrap();
-            writeln!(lines, "  let {decoder} ← {decoder_new}").unwrap();
-            writeln!(
-                lines,
-                "  let ({decoded}, _) ← {decode} {decoder} ({span}.mk {tail} {size})"
+                "  let {decoded} ← {decode} ({code_args}.mk 0) 0 {size}"
             )
             .unwrap();
             // `init` takes the fields its body has parameters for.

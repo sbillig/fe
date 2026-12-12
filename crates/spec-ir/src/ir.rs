@@ -75,7 +75,7 @@ pub use link2::{LINK2_VERSION, export_link2};
 
 /// The version of the format [`export_ir`] writes. A change to the format
 /// changes it.
-pub const IR_VERSION: u32 = 2;
+pub const IR_VERSION: u32 = 3;
 
 /// A serialization of a contract: the entries of the library its code
 /// reaches, and the contract's own entries with its plan.
@@ -378,9 +378,8 @@ impl<'db> IrExport<'db> {
         let init_key = identity_semantic_instance_key(db, BodyOwner::ContractInit { contract });
         let init_decode = match init_callees(db, contract)? {
             Some(callees) => Some(json!({
-                "decoderNew": self.func(callees.decoder_new)?,
-                "decodePayload": self.func(callees.decode_payload)?,
-                "spanTy": self.ty(callees.span_ty)?,
+                "decode": self.func(callees.decode)?,
+                "inputTy": self.ty(callees.input_ty)?,
             })),
             None => None,
         };
