@@ -3,7 +3,7 @@ mod load;
 use std::fmt::Write;
 
 use load::{FIXTURES, compare, with_fixture};
-use serde_json::json;
+use serde_json::{Value, json};
 use spec_ir::{SpecIr, export_ir, ir_text, merge_library};
 
 /// The fixtures with IR golden files, by `tests/fixtures` path.
@@ -53,23 +53,106 @@ fn library() {
     compare("ir/library.json", &ir_text(&library));
 }
 
-/// A type with a constant argument the compiler has not evaluated, here the default of a
-/// constant parameter, is keyed by where the constant's body is, and is the contract's when
-/// that is in the contract's ingot.
+/// The keys of the entries of `table` of `file`, in its order.
+fn keys(file: &Value, table: &str) -> Vec<String> {
+    let entries = file[table].as_array().unwrap().iter();
+    entries
+        .map(|entry| entry["key"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// A key names an entry by what it is: a recv arm by the msg variant it handles, a contract
+/// field by its name, a closure by its place among its body's closures, a constant of an enum
+/// by the enum's path. So `grown/key_names`, which is `key_names` with a variant and its arm,
+/// a field and a statement added before its own, has every key of `key_names`.
 #[test]
-fn unevaluated_constant_is_contract_entry() {
+fn keys_name_entries_by_meaning() {
+    let all = |name: &str| -> Vec<String> {
+        let ir = serialize(name);
+        let tables = [&ir.contract, &ir.library]
+            .map(|file| [keys(file, "types"), keys(file, "funcs")].concat());
+        tables.concat()
+    };
+    let (base, grown) = (all("key_names"), all("grown/key_names"));
+    let own: Vec<_> = keys(&serialize("key_names").contract, "funcs")
+        .into_iter()
+        .filter(|key| key.contains("KeyNames") || key.contains("Mode"))
+        .collect();
+    assert_eq!(
+        own,
+        [
+            "<u256 as key_names::Run<key_names::Mode::Slow>>::run",
+            "core::iter::Collection::fold<[u256; 2], u256, {closure 0 in \
+             key_names::KeyNames::recv<key_names::KeysMsg::Sum>}>",
+            "core::iter::Collection::fold<[u256; 2], u256, {closure 1 in \
+             key_names::KeyNames::recv<key_names::KeysMsg::Sum>}>",
+            "key_names::KeyNames::init",
+            "key_names::KeyNames::recv<_>",
+            "key_names::KeyNames::recv<key_names::KeysMsg::Bump>",
+            "key_names::KeyNames::recv<key_names::KeysMsg::Sum>",
+            "key_names::bump uses (0 mut: key_names::Store = key_names::KeyNames.store as place \
+             storage -> key_names::Store key_names::Store)",
+            "{closure 0 in key_names::KeyNames::recv<key_names::KeysMsg::Sum>}::call#mut",
+            "{closure 1 in key_names::KeyNames::recv<key_names::KeysMsg::Sum>}::call#mut",
+        ]
+    );
+    let renamed: Vec<_> = base.iter().filter(|key| !grown.contains(key)).collect();
+    assert!(renamed.is_empty(), "{renamed:?}");
+    assert!(grown.contains(&"key_names::KeyNames::recv<key_names::KeysMsg::First>".to_string()));
+}
+
+/// A type is keyed in its canonical form: `Tagged<1>`, which leaves the default of its second
+/// parameter to the compiler, and `Tagged<1, 2>` are one entry, as a type and as the type an
+/// impl is for, and a field that takes the default has its length.
+#[test]
+fn defaulted_constant_is_evaluated() {
     let ir = serialize("const_default");
-    let keys = |file: &serde_json::Value| -> Vec<String> {
-        file["types"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|entry| entry["key"].as_str().unwrap().to_string())
+    let named = |keys: Vec<String>| -> Vec<String> {
+        let of = ["Tagged", "Padded", "Row", "pass"];
+        keys.into_iter()
+            .filter(|key| of.iter().any(|name| key.contains(name)))
             .collect()
     };
-    let unevaluated = |keys: &[String]| keys.iter().any(|key| key.contains("{unevaluated "));
-    assert!(unevaluated(&keys(&ir.contract)), "{:?}", keys(&ir.contract));
-    assert!(!unevaluated(&keys(&ir.library)), "{:?}", keys(&ir.library));
+    assert_eq!(
+        named(keys(&ir.contract, "types")),
+        [
+            "const_default::Padded<1, 2>",
+            "const_default::Row<const_default::Narrow, 3>",
+            "const_default::Tagged<1, 2>",
+            "view const_default::Tagged<1, 2>",
+        ]
+    );
+    assert_eq!(
+        named(keys(&ir.contract, "funcs")),
+        [
+            "<const_default::Tagged<1, 2> as const_default::Weigh>::BASE",
+            "<const_default::Tagged<1, 2> as const_default::Weigh>::weigh",
+            "const_default::pass<const_default::Tagged<1, 2>>",
+        ]
+    );
+    let library = keys(&ir.library, "types");
+    for key in ["String<2>", "[u8; 2]", "[u8; 3]"] {
+        assert!(
+            library.iter().any(|other| other == key),
+            "{key}: {library:?}"
+        );
+    }
+}
+
+/// A type the compiler compiles can have no canonical form: a default whose evaluation
+/// faults, in a type whose layout never asks for it. It is refused by name.
+#[test]
+fn unevaluable_default_is_refused() {
+    let error = with_fixture("const_default_fault", |db, contracts| {
+        export_ir(db, *contracts.last().unwrap()).map(|_| ())
+    })
+    .expect_err("refused");
+    assert!(
+        error
+            .0
+            .contains("the compiler cannot evaluate `Phantom<0, (1 / 0)>`"),
+        "{error:?}"
+    );
 }
 
 /// An impl's two bodies of a `mut?` method, one per mode, have keys of their own, whether a

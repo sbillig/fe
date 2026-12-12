@@ -1,0 +1,19 @@
+// A default whose evaluation faults, in a type whose layout never asks for it: the compiler
+// compiles `Phantom<0>`, which has no canonical form.
+struct Phantom<const N: usize, const L: usize = { 1 / N }> {
+    x: u256,
+}
+
+msg PhantomMsg {
+    #[selector = 1]
+    Get { v: u256 } -> u256,
+}
+
+pub contract PhantomBox {
+    recv PhantomMsg {
+        Get { v } -> u256 {
+            let phantom: Phantom<0> = Phantom { x: v }
+            phantom.x
+        }
+    }
+}

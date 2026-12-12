@@ -44,7 +44,7 @@ use hir::{
                 runtime_builtin_func_kind,
             },
             drop_glue::{adt_drop_impl, implements_drop, ty_has_drop_glue},
-            ty_check::{BodyOwner, LocalBinding},
+            ty_check::{BodyOwner, LocalBinding, recv_arm_resolution},
             ty_def::{BorrowKind, CapabilityKind, PrimTy, TyBase, TyData, TyId, prim_int_bits},
         },
     },
@@ -537,10 +537,15 @@ impl<'db> IrExport<'db> {
                 contract,
                 recv_idx,
                 arm_idx,
-            } => format!(
-                "recv arm {arm_idx} of recv block {recv_idx} of {}",
-                contract_title(db, contract)
-            ),
+            } => {
+                let title = contract_title(db, contract);
+                match recv_arm_resolution(db, contract, recv_idx, arm_idx).variant {
+                    Some(variant) => {
+                        format!("recv arm `{}` of {title}", variant.ty.pretty_print(db))
+                    }
+                    None => format!("fallback recv arm of {title}"),
+                }
+            }
             _ => describe(db, key),
         };
         if let BodyOwner::Func(func, _) = owner {
@@ -625,14 +630,18 @@ impl<'db> IrExport<'db> {
         }))
     }
 
-    /// A reference to `ty`, with its entry in the type table.
+    /// A reference to `ty`, with its entry in the type table: the type's canonical form, so
+    /// that `Tagged<1>` and `Tagged<1, 2>`, where the first leaves a default to the compiler,
+    /// are one entry.
     /// The entry is resolved in each instance that names the type, and must be the same in
     /// every one (`Table::insert`).
     fn ty(&mut self, ty: TyId<'db>) -> Result<Value, Unsupported> {
+        let written = ty;
+        let ty = self.keys.canonical(ty);
         let id = match self.type_ids.get(&ty) {
             Some(id) => id.clone(),
             None => {
-                let id = self.keys.ty_key(ty)?;
+                let id = self.keys.ty_key(written)?;
                 self.type_ids.insert(ty, id.clone());
                 id
             }
@@ -670,8 +679,9 @@ impl<'db> IrExport<'db> {
         {
             json!({ "int": { "bits": bits, "signed": prim.is_signed_int() } })
         } else if ty.is_string(db) {
-            // The capacity, where the compiler has evaluated it.
-            json!({ "string": { "capacity": fixed_string_capacity_bytes(db, ty) } })
+            let capacity = fixed_string_capacity_bytes(db, ty)
+                .ok_or_else(|| Unsupported(format!("string of unknown capacity {pretty}")))?;
+            json!({ "string": { "capacity": capacity } })
         } else if ty.is_array(db) {
             let (_, args) = ty.decompose_ty_app(db);
             let elem = args
@@ -843,7 +853,6 @@ impl<'db> BodyWriter<'_, 'db> {
     fn write(mut self) -> Result<Value, Unsupported> {
         let db = self.ir.db;
         let body = self.body;
-        self.check_places()?;
         let mut values = Vec::new();
         for value in &body.values {
             let definition = match value.definition {
@@ -912,6 +921,8 @@ impl<'db> BodyWriter<'_, 'db> {
             })
         });
         let entries = self.entries()?;
+        // After the types are written, so that a type with no key is refused by its name.
+        self.check_places()?;
         Ok(json!({
             "paramCount": self.param_count(),
             "inputs": self.inputs()?,
@@ -1406,6 +1417,7 @@ impl<'db> BodyWriter<'_, 'db> {
                 }
                 let ty = body
                     .place_prefix_ty(db, place, len)
+                    .map(|ty| self.ir.keys.canonical(ty))
                     .ok_or_else(|| Unsupported("untyped place".into()))?;
                 if !collections.contains(&ty) {
                     collections.push(ty);
@@ -1452,24 +1464,27 @@ impl<'db> BodyWriter<'_, 'db> {
 
     /// Checks that the type table types every place and value path of the
     /// body as the compiler does, step by step, so that the interpreter can
-    /// type a part of a place from the table.
+    /// type a part of a place from the table. The table has each type in its
+    /// canonical form, which is what the two are compared in.
     fn check_places(&mut self) -> Result<(), Unsupported> {
         let db = self.ir.db;
         let body = self.body;
         let mismatch =
             |what: &str| Unsupported(format!("the type table types {what} unlike the compiler"));
+        let canonical = |ty: TyId<'db>| self.ir.keys.canonical(ty);
         let check =
             |base: TyId<'db>, path: &NDataPath, prefix: &dyn Fn(usize) -> Option<TyId<'db>>| {
-                let mut ty = base;
+                let mut ty = canonical(base);
                 for (len, projection) in path.iter().enumerate() {
-                    if prefix(len) != Some(ty) {
+                    if prefix(len).map(canonical) != Some(ty) {
                         return Err(mismatch("a path"));
                     }
                     ty = self
                         .project(ty, projection)
+                        .map(canonical)
                         .ok_or_else(|| mismatch("a step"))?;
                 }
-                (prefix(path.len()) == Some(ty))
+                (prefix(path.len()).map(canonical) == Some(ty))
                     .then_some(())
                     .ok_or_else(|| mismatch("a path's end"))
             };
@@ -1498,7 +1513,11 @@ impl<'db> BodyWriter<'_, 'db> {
                 check(base, &place.path, &|len| {
                     body.place_prefix_ty(db, place, len)
                 })?;
-                if body.place_prefix_ty(db, place, place.path.len()) != Some(place.ty) {
+                if body
+                    .place_prefix_ty(db, place, place.path.len())
+                    .map(canonical)
+                    != Some(canonical(place.ty))
+                {
                     return Err(mismatch("a place"));
                 }
             }
@@ -1557,7 +1576,7 @@ fn arm_pats<'db>(db: &'db dyn HirAnalysisDb, key: SemanticInstanceKey<'db>) -> V
         })
 }
 
-fn space(space: AddressSpace) -> &'static str {
+pub(crate) fn space(space: AddressSpace) -> &'static str {
     match space {
         AddressSpace::Memory => "memory",
         AddressSpace::Storage => "storage",
